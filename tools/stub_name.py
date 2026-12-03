@@ -1,0 +1,47 @@
+"""Name EMAIN import stubs by address (matches NIDs against candidate cellSpurs/libsre names).
+
+usage: stub_name.py <stub address hex> [...]
+"""
+import json
+import sys
+
+sys.path.insert(0, r"C:\GT6 RECOMP\tools")
+from nid import nid
+
+NAMES = """
+cellSpursReadyCountStore cellSpursReadyCountAdd cellSpursReadyCountCompareAndSwap cellSpursReadyCountSwap
+cellSpursSendWorkloadSignal cellSpursWakeUp cellSpursRequestIdleSpu cellSpursGetWorkloadFlag cellSpursGetWorkloadData
+cellSpursGetWorkloadInfo cellSpursRunJobChain cellSpursJobGuardNotify cellSpursJobGuardReset cellSpursJobGuardInitialize
+cellSpursAddUrgentCommand cellSpursAddUrgentCall cellSpursJobSetMaxGrab cellSpursCreateJobChain
+cellSpursCreateJobChainWithAttribute cellSpursShutdownJobChain cellSpursJoinJobChain cellSpursKickJobChain
+cellSpursGetJobChainId cellSpursJobChainSetExceptionEventHandler cellSpursJobChainUnsetExceptionEventHandler
+cellSpursGetJobChainInfo cellSpursJobChainGetSpursAddress cellSpursJobChainGetError cellSpursShutdownWorkload
+cellSpursWaitForWorkloadShutdown cellSpursRemoveWorkload cellSpursAddWorkload cellSpursAddWorkloadWithAttribute
+cellSpursSetPriorities cellSpursSetPriority cellSpursSetMaxContention cellSpursSetPreemptionVictimHints
+cellSpursEventFlagSet cellSpursEventFlagWait cellSpursEventFlagTryWait cellSpursEventFlagClear
+cellSpursGetSpuThreadId cellSpursGetSpuThreadGroupId cellSpursGetNumSpuThread cellSpursGetInfo
+cellSpursSetExceptionEventHandler cellSpursUnsetExceptionEventHandler cellSpursAttachLv2EventQueue
+cellSpursDetachLv2EventQueue cellSpursEnableExceptionEventHandler cellSpursSetGlobalExceptionEventHandler
+cellSpursUnsetGlobalExceptionEventHandler cellSpursWorkloadFlagReceiver cellSpursWorkloadFlagReceiver2
+cellSpursSetWorkloadFlagReceiver cellSpursSetWorkloadFlagReceiver2 cellSpursJobChainAttributeSetName
+_cellSpursJobChainAttributeInitialize cellSpursRunJobChain cellSpursJobHeaderSetJobbin2Param
+cellSpursCreateJobQueue cellSpursJobQueuePush cellSpursJobQueuePushJob cellSpursJobQueuePushSync
+cellSpursJobQueueSendSignal cellSpursQueuePush cellSpursQueuePop cellSpursQueueTryPush cellSpursQueueTryPop
+cellSpursLFQueuePush cellSpursLFQueuePop _cellSpursLFQueuePushBody _cellSpursLFQueuePopBody
+cellSpursCreateTaskset cellSpursCreateTask cellSpursSendSignal cellSpursTaskExitCodeGet cellSpursJoinTask2
+cellSpursTryJoinTask2 cellSpursShutdownTaskset cellSpursJoinTaskset cellSpursCreateTaskset2
+cellSpursCreateTaskWithAttribute cellSpursTasksetAttributeSetName _cellSpursTasksetAttributeInitialize
+cellSpursSemaphoreInitialize cellSpursBarrierInitialize _cellSpursEventFlagInitialize cellSpursEventFlagAttachLv2EventQueue
+cellSpursInitialize cellSpursInitializeWithAttribute cellSpursInitializeWithAttribute2 cellSpursFinalize
+_cellSpursAttributeInitialize cellSpursAttributeSetNamePrefix cellSpursAttributeEnableSpuPrintfIfAvailable
+cellSpursAttributeSetSpuThreadGroupType cellSpursAttributeEnableSystemWorkload cellSpursAttributeSetMemoryContainerForSpuThread
+_cellSpursWorkloadAttributeInitialize cellSpursWorkloadAttributeSetName cellSpursWorkloadAttributeSetShutdownCompletionEventHook
+cellSpursGetWorkloadInfo cellSpursGetSpuGuid cellSpursTraceInitialize cellSpursTraceFinalize cellSpursTraceStart cellSpursTraceStop
+""".split()
+table = {nid(n): n for n in NAMES}
+imports = json.load(open(r"C:\GT6 RECOMP\analysis\phase1\imports.json"))
+want = {int(a, 16) for a in sys.argv[1:]}
+for lib in imports:
+    for f in lib["funcs"]:
+        if int(f["stub"], 16) in want:
+            print("%s %s::%s (nid %s)" % (f["stub"], lib["name"], table.get(int(f["nid"], 16), "?"), f["nid"]))

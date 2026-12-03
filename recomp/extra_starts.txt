@@ -1,0 +1,29 @@
+# extra function entry points (hex), one per line
+# leaf helpers called from the switch in f_01000b30 (folded into f_00ffc2e4 by the analysis)
+00ffc328
+00ffc364
+00ffc3ac
+00ffc3ec
+00ffc448
+00ffc4a4
+00ffc500
+00ffc55c
+00ffc5b4
+00ffc60c
+00ffc664
+00ffc6bc
+00ffc728
+00ffc794
+00ffc800
+00ffc86c
+00ffc8e4
+00ffc950
+00ffc9a0
+00ffca28
+00ffcad4
+00ffcb80
+00ffcc00
+00ffcc80
+00ffd128
+00ffd1e8
+01000834

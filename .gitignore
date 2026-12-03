@@ -1,0 +1,37 @@
+# Built and generated: made from your own copy of the game, never committed
+/build/
+/generated/
+/analysis/
+/work/
+/run/
+/toolchain/
+
+# Your own files: keys, licences, game data, saves
+ps3_keys.txt
+*.rap
+*.rif
+*.edat
+*.sdat
+*.pkg
+*.PUP
+*.pup
+*.iso
+*.ISO
+*.elf
+*.self
+*.SELF
+*.sprx
+*.prx
+EBOOT.BIN
+act.dat
+gt6-launcher.ini
+
+# Build and tool leftovers
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+*.pyc
+__pycache__/
+*.log
