@@ -421,10 +421,4 @@ HLE(sceNp, sceNpInit) { RET(0); }
 HLE(sceNp, sceNpTerm) { RET(0); }
 HLE(sceNp2, sceNp2Init) { RET(0); }
 HLE(sceNp2, sceNp2Term) { RET(0); }
-HLE(sceNp, sceNpManagerGetStatus) {
-    if (ARG32(0)) vm_w32(ARG32(0), (u32)-1);  // SCE_NP_MANAGER_STATUS_OFFLINE
-    RET(0);
-}
-HLE(sceNp, sceNpManagerRegisterCallback) { RET(0); }
-HLE(sceNp, sceNpManagerUnregisterCallback) { RET(0); }
 HLE(sceNp, sceNpManagerGetEntitlementById) { RET(0x8002AA06); }  // SCE_NP_ERROR_ID_NOT_FOUND: no DLC

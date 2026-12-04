@@ -18,7 +18,7 @@ Put these in `toolchain\` inside the project folder:
 .\launcher\build-launcher.ps1
 ```
 
-This builds `build\GT6 Launcher.exe` and `build\GT6 HUD Preview.exe`.
+This builds `build\GT6 Launcher.exe` (the HUD layout preview is built into it).
 
 ## 3. Your game files
 

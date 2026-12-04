@@ -383,7 +383,7 @@ PFN_XInputGetState xinput() {
 #include "controller_art.inc"
 // Top right of a picture's card. True when the photo style is chosen; offered only when this PC has the photos.
 bool picture_style_choice(float x, float y) {
-    static const std::vector<Choice> styles = {{L"Photo", L"1"}, {L"Line art", L"0"}};
+    static const std::vector<Choice> styles = {{L"Realistic", L"1"}, {L"Grey", L"0"}};
     if (!art::photo(L"wheel") && !art::photo(L"wheel_photo")) return false;
     segment(x + kCW - 214, y + 8, 200, L"controller_art", styles, true);
     return cfg_int(L"controller_art") != 0;
@@ -421,9 +421,10 @@ float draw_gamepad(float x, float y) {
     for (auto& o : g_opts)
         if (o.page == P_CONTROLS && o.key && !wcscmp(o.key, L"button_style")) y += option_row(o, x, y) + 8;
     const int style = cfg_int(L"button_style");
-    const float card_h = 310;
+    const float card_h = 380;
     rrect(x, y, kCW, card_h, 10, C_CARD);
     const wchar_t* pad_name = art::pad_photo_name(style);
+    if (style == 4 && !picture(pad_name, true) && !picture(pad_name, false)) pad_name = L"xbox_series";  // Xbox One: the Series pictures, near enough
     const bool show_photo = picture_style_choice(x, y) && (picture(pad_name, true) || art::photo(pad_name));
     art::PadInput in;
     if (found >= 0 && !g_game) in = {xs.buttons, xs.lt, xs.rt, xs.lx, xs.ly, xs.rx, xs.ry};

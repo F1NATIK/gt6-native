@@ -129,7 +129,7 @@ struct Settings {
     bool hud2 = false;
     std::string hud2_monitor;
     unsigned hud2_pieces = 0;
-    int hud2_pos[11][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};  // % of that monitor, -1 the default
+    float hud2_pos[11][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};  // % of that monitor (decimals allowed), -1 the default
     int hud2_size[11] = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100};  // % of the normal size there (on top of the piece's own)
     int hud2_scale = 0;  // the second display's HUD unit: 0 from its height, as the main HUD
     // Rig devices (see core/rig.cpp): a SimHub-firmware dash board on a COM port, a tachometer gauge and an 8x8 gear
@@ -157,6 +157,10 @@ struct Settings {
     // in degrees (0: from the geometry, facing the eye), bezel in mm, screen diagonal in inches, eye to centre screen in
     // cm, field of view override in degrees across the centre screen (0: calculated).
     int triple_angle = 0, triple_bezel_mm = 0, triple_size_in = 32, triple_eye_cm = 70, triple_fov = 0;
+    // Track Editor (kept last too): online features talk to GT6LocalServer on this PC, never beyond 127.0.0.1 (see hle/local_server.cpp).
+    bool local_server = false;
+    int server_port = 8086;
+    std::string online_id = "KILLAKIWI";
 };
 enum ButtonStyle {
     BUTTON_STYLE_PS3 = 0,  // the game's own icons

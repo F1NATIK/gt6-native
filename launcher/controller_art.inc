@@ -553,13 +553,37 @@ void light_spot(const Spot& s, float amount, float k) {
     g_g->Restore(st);
 }
 // Centred on x, y and fitted to w x h, turned by angle
+// The part of a picture that isn't see-through, so a picture with wide empty margins (the Q1) still fills its card
+gp::RectF solid_bounds(gp::Bitmap* img) {
+    static std::map<gp::Bitmap*, gp::RectF> cache;
+    auto it = cache.find(img);
+    if (it != cache.end()) return it->second;
+    const int iw = (int)img->GetWidth(), ih = (int)img->GetHeight();
+    int x0 = iw, y0 = ih, x1 = -1, y1 = -1;
+    gp::BitmapData d;
+    gp::Rect all(0, 0, iw, ih);
+    if (img->LockBits(&all, gp::ImageLockModeRead, PixelFormat32bppARGB, &d) == gp::Ok) {
+        for (int y = 0; y < ih; y++) {
+            const BYTE* row = (const BYTE*)d.Scan0 + (ptrdiff_t)y * d.Stride;
+            for (int x = 0; x < iw; x++)
+                if (row[x * 4 + 3] > 24) {
+                    x0 = std::min(x0, x), x1 = std::max(x1, x);
+                    y0 = std::min(y0, y), y1 = std::max(y1, y);
+                }
+        }
+        img->UnlockBits(&d);
+    }
+    return cache[img] = x1 < 0 ? gp::RectF(0, 0, (float)iw, (float)ih) : gp::RectF((float)x0, (float)y0, (float)(x1 - x0 + 1), (float)(y1 - y0 + 1));
+}
 void picture_view(const wstring& name, float x, float y, float w, float h, Lit lit, float angle = 0) {
     gp::Bitmap* img = photo(name.c_str());
-    const float iw = (float)img->GetWidth(), ih = (float)img->GetHeight(), k = std::min(w / iw, h / ih);
+    const float iw = (float)img->GetWidth(), ih = (float)img->GetHeight();
+    const gp::RectF fit = solid_bounds(img);
+    const float k = std::min(w / fit.Width, h / fit.Height);
     begin(x, y, 1, angle);
     g_g->SetInterpolationMode(gp::InterpolationModeHighQualityBicubic);
     g_g->ScaleTransform(k, k);
-    g_g->TranslateTransform(-iw / 2, -ih / 2);
+    g_g->TranslateTransform(-(fit.X + fit.Width / 2), -(fit.Y + fit.Height / 2));
     g_g->DrawImage(img, gp::RectF(0, 0, iw, ih));
     gp::SolidBrush dot(col(kLit));
     for (const Spot& s : kSpots) {

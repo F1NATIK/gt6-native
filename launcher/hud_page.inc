@@ -49,7 +49,20 @@ int num(const wchar_t* key, int def) {
 }
 bool on(const wchar_t* key) { return num(key, 0) != 0; }
 wstring pos_key(int i, bool y) { return wstring(L"hud_") + kPieces[i].id + (y ? L"_y" : L"_x"); }
-int pos(int i, bool y) { return num(pos_key(i, y).c_str(), -1); }
+// a position key: percent with decimals (whole percents made the boxes jump up to 13 picture pixels from where they were let go)
+float numf(const wstring& key, float def) {
+    const wstring v = get(key);
+    return v.empty() ? def : (float)_wtof(v.c_str());
+}
+wstring pct(float f) {  // "37.25", "37.5", "37"
+    wchar_t b[32];
+    swprintf(b, 32, L"%.2f", f);
+    wstring s = b;
+    while (s.back() == L'0') s.pop_back();
+    if (s.back() == L'.') s.pop_back();
+    return s;
+}
+float pos(int i, bool y) { return numf(pos_key(i, y), -1); }
 
 // ---- where hud.cpp puts each piece ---------------------------------------------------------------------------
 float unit() {
@@ -66,7 +79,7 @@ struct R {
     float x, y, w, h;
 };
 
-// ---- the real HUD: "GT6 HUD Preview.exe" (launcher/hud_render.cpp) draws it with the game's own code -----------------
+// ---- the real HUD: the launcher started again with --hud-serve (launcher/hud_render.cpp) draws it with the game's own code -----------------
 // It runs once in the background; each time a setting changes it is given a copy of the settings and writes a 1280x720
 // picture of the HUD over a made-up race, and where each piece went (and its default place).
 namespace live {
@@ -87,8 +100,8 @@ bool start() {
     if (g_failed) return false;
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
-    wstring exe = self;
-    exe = exe.substr(0, exe.find_last_of(L"\\/") + 1) + L"GT6 HUD Preview.exe";
+    const wstring exe = self;  // (the preview is built into the launcher: a second copy of it with --hud-serve)
+
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE in_r, in_w, out_r, out_w;
     if (!CreatePipe(&in_r, &in_w, &sa, 0) || !CreatePipe(&out_r, &out_w, &sa, 0)) return !(g_failed = true);
@@ -100,7 +113,7 @@ bool start() {
     si.hStdOutput = out_w;
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION pi{};
-    wstring cmd = L"\"" + exe + L"\" --serve";
+    wstring cmd = L"\"" + exe + L"\" --hud-serve";
     const bool ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     CloseHandle(in_r);
     CloseHandle(out_w);
@@ -162,7 +175,7 @@ bool update() {
     if (FILE* t = _wfopen(txt.c_str(), L"r")) {
         int i, x, y, w, h, dx, dy;
         while (fscanf(t, "%d %d %d %d %d %d %d", &i, &x, &y, &w, &h, &dx, &dy) == 7)
-            if (i >= 0 && i < 10) g_have[i] = true, g_at[i] = {(float)x, (float)y, (float)w, (float)h}, g_def[i] = {(float)dx, (float)dy, (float)w, (float)h};
+            if (i >= 0 && i < 11) g_have[i] = true, g_at[i] = {(float)x, (float)y, (float)w, (float)h}, g_def[i] = {(float)dx, (float)dy, (float)w, (float)h};
         fclose(t);
     }
     return true;
@@ -209,8 +222,8 @@ void set_pos(int i, float x, float y) {  // x, y in picture units, top left
     const R r = default_rect(i);
     x = std::max(0.0f, std::min(x, 1280 - r.w));
     y = std::max(0.0f, std::min(y, 720 - r.h));
-    g_cfg[pos_key(i, false)] = std::to_wstring((int)(x * 100 / 1280 + 0.5f));
-    g_cfg[pos_key(i, true)] = std::to_wstring((int)(y * 100 / 720 + 0.5f));
+    g_cfg[pos_key(i, false)] = pct(x * 100 / 1280);
+    g_cfg[pos_key(i, true)] = pct(y * 100 / 720);
 }
 void back_to_default(int i) {
     g_cfg.erase(pos_key(i, false));
@@ -490,7 +503,7 @@ float draw_selected(float x, float y, float w) {
         text(L"Size", x, y, 80, 34, F_BODY, C_MUTED);
         range(x + 80, y, w - 180, L"hud_radar_size", 25, 300, 5, 100, L"%");
         y += 40;
-        text(L"Mouse wheel or + and - resize it. Colours and range: Radar tab.", x, y, w, 36, F_SMALL, C_DIM, DT_LEFT | DT_WORDBREAK);
+        text(L"Colours and range: Radar tab.", x, y, w, 36, F_SMALL, C_DIM, DT_LEFT | DT_WORDBREAK);
         y += 40;
     } else if (i == 4) {
         text(L"Names", x, y, 80, 34, F_BODY, C_MUTED);
@@ -591,9 +604,9 @@ float draw_selected(float x, float y, float w) {
 float draw_layout(float x, float y) {
     draw_stage(x, y, kCW);
     y += kCW * 9 / 16 + 8;
-    text(L"Drag a box to move it. Pick one and use the arrow keys (Shift: bigger steps). Off pieces aren't shown. The picture is a race with no HUD; the boxes are drawn at the game's sizes.",
-         x, y, kCW, 34, F_SMALL, C_MUTED, DT_LEFT | DT_WORDBREAK);
-    y += 42;
+    text(L"Drag a box to move it; the mouse wheel over a box resizes it. Pick one and use the arrow keys to nudge it (Shift: bigger steps), + and - to resize. In a race, F6 does the same with the mouse in the game. Off pieces aren't shown.",
+         x, y, kCW, 40, F_SMALL, C_MUTED, DT_LEFT | DT_WORDBREAK);
+    y += 48;
     const float cw = (kCW - 16) / 2, top = y;
     // left: our pieces and the look
     rrect(x, y, cw, 30 * 10 + 56, 12, C_CARD);
@@ -831,6 +844,7 @@ float draw_radar_page(float x, float y) {
 // focus (runtime/core/hud.cpp, namespace d2), at its own size unit: the monitor's height / 720 x 1.25.
 namespace two {
 int g_sel = 0;
+float g_x, g_y, g_ms = 1, g_W = 1280;  // where draw() last put the monitor's picture, and its width in HUD units
 struct Mon {
     RECT r;
     bool primary;
@@ -886,9 +900,9 @@ R box(int i, float W) {
     const int s2 = num(L"hud2_scale", 0);
     const float k = num(key(i, L"size").c_str(), 100) / 100.0f * (1.25f * (s2 > 0 ? s2 / 2.0f : 1.0f)) / unit();
     R r{0, 0, d.w * k, d.h * k};
-    const int px = num(key(i, L"x").c_str(), -1), py = num(key(i, L"y").c_str(), -1);
+    const float px = numf(key(i, L"x"), -1), py = numf(key(i, L"y"), -1);
     r.x = px >= 0 ? px * W / 100 : d.x * W / 1280;
-    r.y = py >= 0 ? py * 720 / 100.0f : d.y;
+    r.y = py >= 0 ? py * 720 / 100 : d.y;
     r.x = std::max(0.0f, std::min(r.x, W - r.w));
     r.y = std::max(0.0f, std::min(r.y, 720 - r.h));
     return r;
@@ -897,18 +911,18 @@ void set_box_pos(int i, float x, float y, float W) {
     const R r = box(i, W);
     x = std::max(0.0f, std::min(x, W - r.w));
     y = std::max(0.0f, std::min(y, 720 - r.h));
-    g_cfg[key(i, L"x")] = std::to_wstring((int)(x * 100 / W + 0.5f));
-    g_cfg[key(i, L"y")] = std::to_wstring((int)(y * 100 / 720 + 0.5f));
+    g_cfg[key(i, L"x")] = pct(x * 100 / W);
+    g_cfg[key(i, L"y")] = pct(y * 100 / 720);
 }
 // a piece just moved there: the first free place, left to right, top to bottom
 void first_place(int i, float W) {
-    if (num(key(i, L"x").c_str(), -1) >= 0 && num(key(i, L"y").c_str(), -1) >= 0) return;
+    if (numf(key(i, L"x"), -1) >= 0 && numf(key(i, L"y"), -1) >= 0) return;
     const unsigned b = pieces();
     const R me = box(i, W);
     for (float y = 720 * 0.03f; y + me.h <= 720; y += 720 * 0.04f)
         for (float x = W * 0.02f; x + me.w <= W; x += W * 0.02f) {
             bool free = true;
-            for (int j = 0; j < 10 && free; j++) {
+            for (int j = 0; j < 11 && free; j++) {
                 if (j == i || !(b >> j & 1)) continue;
                 const R o = box(j, W);
                 free = x + me.w + 12 <= o.x || o.x + o.w + 12 <= x || y + me.h + 12 <= o.y || o.y + o.h + 12 <= y;
@@ -1001,6 +1015,7 @@ float draw(float x, float y) {
     float sw = kCW, sh = kCW * mh / mw;
     if (sh > 440) sh = 440, sw = sh * mw / mh;
     const float sx = x, sy = y, s = sh / 720;
+    g_x = sx, g_y = sy, g_ms = s, g_W = W;  // (for the mouse wheel)
     fill(sx, sy, sw, sh, rgb(0, 0, 0));
     rrect_line(sx, sy, sw, sh, 4, rgb(44, 56, 67));
     if (!b) text(L"Tick pieces above to put them here.", sx, sy, sw, sh, F_BODY, C_DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1035,7 +1050,7 @@ float draw(float x, float y) {
         }
     }
     y = sy + sh + 8;
-    text(L"Drag a box to move it. The boxes are drawn at the size the game will use on that monitor.", x, y, kCW, 20, F_SMALL, C_MUTED);
+    text(L"Drag a box to move it; the mouse wheel over a box resizes it. The boxes are drawn at the size the game will use on that monitor.", x, y, kCW, 20, F_SMALL, C_MUTED);
     y += 28;
     if (b >> g_sel & 1) {
         const R r = box(g_sel, W);
@@ -1093,21 +1108,22 @@ void draw(float x, float y) {
     g_page_h[P_HUD] = end + 24 + g_scroll[P_HUD];
 }
 
-// Arrow keys move the picked box, + and - resize the radar. True when the key was used.
+int size_step(const wstring& key, int delta, int lo, int hi);
+// Arrow keys move the picked box a pixel (Shift: 10), + and - resize it. True when the key was used.
 bool key(WPARAM k) {
     if (g_page != P_HUD || g_tab != 1 || g_dd.open || g_confirm.open || !has_cap("hud_radar_show") || !on(kPieces[g_sel].on) ||
         (g_sel == 2 && get(L"hud_radar_show") == L"off"))
         return false;
     const R r = piece_rect(g_sel);
-    const float step = GetKeyState(VK_SHIFT) < 0 ? 5 : 1;
+    const float step = GetKeyState(VK_SHIFT) < 0 ? 10 : 1;  // pixels of a 1280x720 picture
     float dx = 0, dy = 0;
-    if (k == VK_LEFT) dx = -step * 12.8f;
-    else if (k == VK_RIGHT) dx = step * 12.8f;
-    else if (k == VK_UP) dy = -step * 7.2f;
-    else if (k == VK_DOWN) dy = step * 7.2f;
-    else if ((k == VK_OEM_PLUS || k == VK_ADD || k == VK_OEM_MINUS || k == VK_SUBTRACT) && g_sel == 2) {
-        const int d = (k == VK_OEM_PLUS || k == VK_ADD) ? 5 : -5;
-        g_cfg[L"hud_radar_size"] = std::to_wstring(std::clamp(num(L"hud_radar_size", 100) + d, 25, 300));
+    if (k == VK_LEFT) dx = -step;
+    else if (k == VK_RIGHT) dx = step;
+    else if (k == VK_UP) dy = -step;
+    else if (k == VK_DOWN) dy = step;
+    else if (k == VK_OEM_PLUS || k == VK_ADD || k == VK_OEM_MINUS || k == VK_SUBTRACT) {
+        const int d = (k == VK_OEM_PLUS || k == VK_ADD) ? 120 : -120;
+        size_step(g_sel == 2 ? wstring(L"hud_radar_size") : L"hud_" + wstring(kPieces[g_sel].id) + L"_size", d, 25, 300);
         save_now();
         InvalidateRect(g_main, nullptr, FALSE);
         return true;
@@ -1117,18 +1133,49 @@ bool key(WPARAM k) {
     InvalidateRect(g_main, nullptr, FALSE);
     return true;
 }
-// The mouse wheel over the radar's box resizes it. True when it was used.
-bool wheel(int delta, float mx, float my) {
-    if (g_page != P_HUD || g_tab != 1 || g_dd.open || g_confirm.open || !has_cap("hud_radar_show") || !on(L"hud_radar") || get(L"hud_radar_show") == L"off")
-        return false;
-    const float x = g_stage_x, y = g_stage_y, s = g_stage_s;
-    const R r = piece_rect(2);
-    if (mx < x + r.x * s || mx > x + (r.x + r.w) * s || my < y + r.y * s || my > y + (r.y + r.h) * s) return false;
-    g_sel = 2;
-    g_cfg[L"hud_radar_size"] = std::to_wstring(std::clamp(num(L"hud_radar_size", 100) + (delta > 0 ? 5 : -5), 25, 300));
-    save_now();
-    InvalidateRect(g_main, nullptr, FALSE);
-    return true;
+// The mouse wheel over a piece's box makes it bigger or smaller, 5% a notch: hud_<piece>_size (the radar's
+// hud_radar_size), or on Second display hud2_<piece>_size. The top left stays where it is. True when it was used.
+int size_step(const wstring& key, int delta, int lo, int hi) {
+    const int notches = delta / 120 ? delta / 120 : (delta > 0 ? 1 : -1);  // (fine-scrolling mice send less than 120)
+    const int v = std::clamp(num(key.c_str(), 100) + 5 * notches, lo, hi);
+    g_cfg[key] = std::to_wstring(v);
+    return v;
 }
-
+bool wheel(int delta, float mx, float my) {
+    if (g_page != P_HUD || g_dd.open || g_confirm.open || !has_cap("hud_radar_show")) return false;
+    auto inside = [&](float bx, float by, float bw, float bh) { return mx >= bx && mx <= bx + bw && my >= by && my <= by + bh; };
+    if (g_tab == 1) {
+        const float x = g_stage_x, y = g_stage_y, s = g_stage_s;
+        const bool real = live::g_pic != nullptr;
+        for (int i = 10; i >= 0; i--) {  // (the last drawn is on top)
+            if (!on(kPieces[i].on) || (i == 2 && get(L"hud_radar_show") == L"off")) continue;
+            if (on(L"hud2") && (two::pieces() >> i & 1)) continue;
+            if (real && !live::g_have[i]) continue;
+            const R r = real ? live::g_at[i] : piece_rect(i);
+            if (!inside(x + r.x * s, y + r.y * s, r.w * s, r.h * s)) continue;
+            g_sel = i;
+            if (i == 2) size_step(L"hud_radar_size", delta, 25, 300);
+            else size_step(L"hud_" + wstring(kPieces[i].id) + L"_size", delta, 25, 300);
+            save_now();
+            InvalidateRect(g_main, nullptr, FALSE);
+            return true;
+        }
+        return false;
+    }
+    if (g_tab == 3 && on(L"hud2")) {
+        const unsigned b = two::pieces();
+        for (int i = 10; i >= 0; i--) {
+            if (!(b >> i & 1)) continue;
+            const R r = two::box(i, two::g_W);
+            const float s = two::g_ms;
+            if (!inside(two::g_x + r.x * s, two::g_y + r.y * s, r.w * s, r.h * s)) continue;
+            two::g_sel = i;
+            size_step(two::key(i, L"size"), delta, 25, 400);
+            save_now();
+            InvalidateRect(g_main, nullptr, FALSE);
+            return true;
+        }
+    }
+    return false;
+}
 }  // namespace hudp

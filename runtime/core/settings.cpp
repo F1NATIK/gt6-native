@@ -1,4 +1,5 @@
 #include "core/settings.h"
+int g_course_tree_limit = 0;  // levels the course maker's collision tree may reach, 0 for no limit
 
 #include <windows.h>
 
@@ -149,6 +150,7 @@ bool settings_parse(const std::string& path, Settings& s) {
         else if (k == "button_ps_colour") s.button_ps_colour = n;
         else if (k == "hide_cursor") s.hide_cursor = n != 0;
         else if (k == "free_look") s.free_look = n != 0;
+        else if (k == "long_courses") g_course_tree_limit = n != 0 ? 40 : 0;  // tools/patch_course_tree.py
         else if (k == "hud_overlay") s.hud_overlay = n != 0;
         else if (k == "phone_dashboard") s.phone_dashboard = n != 0;
         else if (k == "phone_mirror") s.phone_mirror = n != 0;
@@ -259,7 +261,7 @@ bool settings_parse(const std::string& path, Settings& s) {
             const std::string name = k.substr(5, u > 5 ? u - 5 : 0), what = k.substr(u + 1);
             for (int i = 0; i < 11; i++)
                 if (name == pieces[i]) {
-                    if (what == "x" || what == "y") s.hud2_pos[i][what == "y"] = std::max(-1, std::min(n, 100));
+                    if (what == "x" || what == "y") s.hud2_pos[i][what == "y"] = n < 0 ? -1.0f : std::max(0.0f, std::min((float)atof(v.c_str()), 100.0f));
                     else if (what == "size") s.hud2_size[i] = std::max(25, std::min(n > 0 ? n : 100, 400));
                 }
         }
@@ -289,6 +291,9 @@ bool settings_parse(const std::string& path, Settings& s) {
         else if (k == "mfd_down") s.mfd_down = v;
         else if (k == "mfd_left") s.mfd_left = v;
         else if (k == "mfd_right") s.mfd_right = v;
+        else if (k == "local_server") s.local_server = n != 0;
+        else if (k == "server_port") s.server_port = n;
+        else if (k == "online_id") { if (!v.empty()) s.online_id = v; }  // (empty: keep the default)
     }
     fclose(f);
     if (s.anti_aliasing == 5) {  // TAA: AMD FSR 4 at native resolution (rsx/vk/vk_upscale.cpp), Vulkan only

@@ -522,6 +522,10 @@ int main(int argc, char** argv) {
     if (const char* e = getenv("GT6_WHEEL_BLUR")) g_settings.wheel_blur = atoi(e) != 0;
     live_settings_startup(have_config ? config : std::string());
     cheats_start(fs.hdd0_write);
+    {
+        void local_server_start();  // hle/local_server.cpp
+        local_server_start();
+    }
     start_main_thread("/dev_hdd0/game/BCES01893/USRDIR/EMAIN.SELF");
     // periodic state dump (what every guest thread is doing) to diagnose stalls; GT6_STATUS=<seconds>
     // (the full dump stalls the game for a moment, so without GT6_STATUS only a one-line frame rate

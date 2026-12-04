@@ -4,6 +4,7 @@
 
 #include "core/hle.h"
 #include "core/ppu_thread.h"
+#include "core/settings.h"
 #include "lv2/syscalls.h"
 #include "lv2/vfs.h"
 #include "lv2/npdrm.h"
@@ -254,14 +255,42 @@ HLE_STUB(sys_net, sys_net_initialize_network_ex)
 HLE_STUB(sys_net, sys_net_finalize_network)
 HLE_STUB(cellNetCtl, cellNetCtlInit)
 HLE_STUB(cellNetCtl, cellNetCtlTerm)
-HLE_STUB(cellNetCtl, cellNetCtlAddHandler)
-HLE_STUB(cellNetCtl, cellNetCtlDelHandler)
-HLE(cellNetCtl, cellNetCtlGetState) {
-    vm_w32(ARG32(0), 0);  // CELL_NET_CTL_STATE_Disconnected
+HLE(cellNetCtl, cellNetCtlAddHandler) {
+    if (g_settings.local_server && ARG32(2)) vm_w32(ARG32(2), 1);  // handler id
     RET(0);
 }
-HLE(cellNetCtl, cellNetCtlGetInfo) { RET(0x80130106); }  // CELL_NET_CTL_ERROR_NOT_CONNECTED
-HLE(cellNetCtl, cellNetCtlGetNatInfo) { RET(0x80130106); }
+HLE_STUB(cellNetCtl, cellNetCtlDelHandler)
+HLE(cellNetCtl, cellNetCtlGetState) {
+    vm_w32(ARG32(0), g_settings.local_server ? 3 : 0);  // CELL_NET_CTL_STATE_IPObtained, CELL_NET_CTL_STATE_Disconnected
+    RET(0);
+}
+// local_server: a wired connection whose only address is 127.0.0.1. CellNetCtlInfo is a union, so every value is at +0.
+HLE(cellNetCtl, cellNetCtlGetInfo) {
+    if (!g_settings.local_server) RET(0x80130106);  // CELL_NET_CTL_ERROR_NOT_CONNECTED
+    const u32 out = ARG32(1);
+    memset(vm_ptr(out), 0, 256);
+    switch ((s32)ARG32(0)) {
+        case 2: memcpy(vm_ptr(out), "\x02\x47\x54\x36\x00\x01", 6); break;  // ETHER_ADDR: a made-up, locally administered one
+        case 3: vm_w32(out, 1500); break;                  // MTU
+        case 4: vm_w32(out, 1); break;                     // LINK: connected
+        case 5: vm_w32(out, 4); break;                     // LINK_TYPE: 100BASE-TX full duplex
+        case 13: vm_w32(out, 2); break;                    // IP_CONFIG: static
+        case 16: case 18: case 19: case 20: vm_wstr(out, "127.0.0.1", 16); break;  // IP_ADDRESS, DEFAULT_ROUTE, both DNS
+        case 17: vm_wstr(out, "255.0.0.0", 16); break;     // NETMASK
+        default: break;                                    // DEVICE 1 (wired), proxy 21, UPnP 24 and the rest: 0
+    }
+    RET(0);
+}
+HLE(cellNetCtl, cellNetCtlGetNatInfo) {
+    if (!g_settings.local_server) RET(0x80130106);
+    // CellNetCtlNatInfo {u32 size, s32 upnp_status, s32 stun_status, s32 nat_type, u32 mapped_addr}: no UPnP, STUN fine, NAT type 2
+    const u32 out = ARG32(0);
+    vm_w32(out + 4, 1);
+    vm_w32(out + 8, 2);
+    vm_w32(out + 12, 2);
+    vm_w32(out + 16, 0x7F000001);
+    RET(0);
+}
 
 // "Connect to the network" dialog: with no connection it closes at once, as if cancelled.
 void sysutil_post_event(u64 status, u64 param);  // cellSysutil.cpp
@@ -272,7 +301,7 @@ HLE(cellNetCtl, cellNetCtlNetStartDialogLoadAsync) {
 }
 HLE(cellNetCtl, cellNetCtlNetStartDialogUnloadAsync) {
     // CellNetCtlNetStartDialogResult {u32 size, s32 result}
-    if (ARG32(0)) vm_w32(ARG32(0) + 4, 0x80130190);  // CELL_NET_CTL_ERROR_DIALOG_CANCELED
+    if (ARG32(0)) vm_w32(ARG32(0) + 4, g_settings.local_server ? 0 : 0x80130190);  // CELL_NET_CTL_ERROR_DIALOG_CANCELED
     sysutil_post_event(0x0803, 0);                   // CELL_SYSUTIL_NET_CTL_NETSTART_UNLOADED
     RET(0);
 }

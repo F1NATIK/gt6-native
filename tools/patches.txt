@@ -6,3 +6,6 @@ patch_shadow_far.py    ppu_f022.cpp   # shadow distance
 patch_replay60.py      ppu_f004.cpp   # 60 fps replays
 patch_ai_opponents.py  ppu_f003.cpp   # Opponents
 patch_fuelmap.py       ppu_f014.cpp   # engine / fuel map
+patch_course_tree.py   ppu_f033.cpp   # Track Editor: Long courses (collision tree depth, triangle list)
+patch_rail_walls.py    ppu_f033.cpp   # Track Editor: each road piece's own wall distance (after patch_course_tree)
+patch_rail_open.py     ppu_f013.cpp   # Track Editor: trackside settings (rail_open.cpp) when a road model loads

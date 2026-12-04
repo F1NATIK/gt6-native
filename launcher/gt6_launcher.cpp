@@ -30,6 +30,7 @@ using std::min;
 #include <mmsystem.h>
 #include <tlhelp32.h>
 #include <bcrypt.h>
+#include <winhttp.h>  // key_finder.inc, sony_get.inc, editor_host.inc
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 #ifndef WM_DPICHANGED
@@ -46,14 +47,20 @@ using std::min;
 #include <functional>
 #include <map>
 #include <mutex>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <cwchar>
+#include "editor_host.inc"  // Track Editor: the page's small web server on 127.0.0.1:8088 (and the home network on request)
+#include "webview2.inc"      // Track Editor: the page inside the launcher window
 #include "phone_qr.h"  // (the GT4 recomp launcher's QR encoder)
 #include "pkg_install.inc"
 #include "self_decrypt.inc"
+#include "key_finder.inc"  // makes ps3_keys.txt from the player's own rpcs3.exe (fingerprints only, no keys)
+#include "sony_get.inc"    // downloads PS3UPDAT.PUP 4.93 from Sony's own servers, on the player's press
 #include <unordered_map>
 #include "gt6_deflate.inc"   // the game's own deflate, byte for byte (for tpps_install.inc)
 #include "bzip2_decode.inc"  // bzip2 and bspatch (for tpps_install.inc)
@@ -78,7 +85,7 @@ float kCW = kW - kSide - kPad * 2;  // page content width
 float kX = kSide + kPad;            // page content's left edge
 const UINT WM_CAPS_READY = WM_APP + 1, WM_BUILD_PROGRESS = WM_APP + 2, WM_BUILD_DONE = WM_APP + 3, WM_UPD_SCANNED = WM_APP + 4, WM_UPD_DONE = WM_APP + 5, WM_SETUP_CHECKED = WM_APP + 6, WM_SETUP_DONE = WM_APP + 7, WM_FIND_DONE = WM_APP + 8,
            WM_ONECLICK_SCANNED = WM_APP + 9, WM_ONECLICK_DONE = WM_APP + 10, WM_GAMEBUILD_PROGRESS = WM_APP + 11, WM_GAMEBUILD_DONE = WM_APP + 12;
-const UINT_PTR TIMER_GAME = 1, TIMER_CAPTURE = 2, TIMER_UPD = 3, TIMER_CONTROLS = 4;
+const UINT_PTR TIMER_GAME = 1, TIMER_CAPTURE = 2, TIMER_UPD = 3, TIMER_CONTROLS = 4, TIMER_SLIDES = 9;
 
 // ---- colours -----------------------------------------------------------------------------------
 COLORREF rgb(BYTE r, BYTE g, BYTE b) { return RGB(r, g, b); }
@@ -125,8 +132,8 @@ wstring trim(const wstring& s) {
 int cfg_int(const wchar_t* k) { return _wtoi(g_cfg[k].c_str()); }
 
 // ---- the options --------------------------------------------------------------------------------
-enum Page { P_HOME, P_DISPLAY, P_GRAPHICS, P_GAME, P_OPPONENTS, P_HUD, P_CONTROLS, P_CHEATS, P_SAVES, P_GARAGE, P_FILES, P_ADVANCED, P_COUNT };
-const wchar_t* const kPageNames[P_COUNT] = {L"Home", L"Display", L"Graphics", L"Game", L"Opponents", L"HUD", L"Controls", L"Cheats", L"Game saves", L"Garage", L"Game files", L"Advanced"};
+enum Page { P_HOME, P_DISPLAY, P_GRAPHICS, P_GAME, P_OPPONENTS, P_HUD, P_CONTROLS, P_EDITOR, P_CHEATS, P_SAVES, P_GARAGE, P_FILES, P_ADVANCED, P_COUNT };
+const wchar_t* const kPageNames[P_COUNT] = {L"Home", L"Display", L"Graphics", L"Game", L"Opponents", L"HUD", L"Controls", L"Track Editor", L"Cheats", L"Game saves", L"Garage", L"Game files", L"Advanced"};
 int g_files_section = 2;  // Game files page: 2 Install (one_click.inc); under Advanced, 0 Steps and 1 Locations
 bool g_files_manual;  // Locations shows every path in a text box
 const wchar_t* const kPageDesc[P_COUNT] = {
@@ -137,6 +144,7 @@ const wchar_t* const kPageDesc[P_COUNT] = {
     L"How the AI drivers race against you.",
     L"Extra displays drawn over the race picture.",
     L"Your gamepad, wheel, pedals, shifters and force feedback.",
+    L"Draw your own tracks and race them, with GT6LocalServer on this PC.",
     L"Optional changes to the game. All off by default.",
     L"Your progress, and backups of your save.",
     L"Your credits, your name and your cars, changed directly in your save.",
@@ -335,6 +343,14 @@ void init_options() {
     add(P_HUD, nullptr, L"mfd_right", L"Next page", L"Press Set, then the button on your wheel.", K_CAPTURE, {}, L"", nullptr, "mfd_right");
     add(P_HUD, nullptr, L"mfd_up", L"Value up", L"Press Set, then the button on your wheel.", K_CAPTURE, {}, L"", nullptr, "mfd_up");
     add(P_HUD, nullptr, L"mfd_down", L"Value down", L"Press Set, then the button on your wheel.", K_CAPTURE, {}, L"", nullptr, "mfd_down");
+
+    // Track Editor
+    add(P_EDITOR, L"Local track server", L"local_server", L"Use GT6LocalServer", L"Signs the game in to the server on this PC, for user-created tracks. Nothing goes beyond this PC. Off plays offline as usual.", T, {}, L"0",
+        "1: online features use GT6LocalServer on this PC, never beyond 127.0.0.1", "local_server");
+    add(P_EDITOR, nullptr, L"server_port", L"Server port", L"The port GT6LocalServer listens on. Its own Start-GT6LocalServer.bat uses 80.", S, {{L"8086", L"8086"}, {L"80", L"80"}}, L"8086", "the port of GT6LocalServer", "local_server");
+
+    add(P_EDITOR, nullptr, L"long_courses", L"Long courses", L"Tracks up to 33 km on every map. Without it, Eifel Flat stops at 15 km and other maps at 18 to 30 km, as longer ones can crash while loading.", T, {}, L"0",
+        "1: long or winding user-created tracks load, 0: the game's own behaviour, which crashes on some", "long_courses");
 
     // Cheats (all off by default)
     add(P_CHEATS, L"Career", L"cheat_credits", L"Credits", L"Raises your credits to at least this, also before each purchase. Saved with your game.", S,
@@ -567,7 +583,6 @@ HFONT g_edit_font;
 Page g_page = P_HOME;
 float g_scroll[P_COUNT], g_page_h[P_COUNT];
 std::map<int, HFONT> g_fonts;
-gp::Bitmap* g_hero;
 wstring g_status;
 HANDLE g_game;  // the game while it runs
 bool g_saves_loaded;  // what the Game saves page shows is up to date
@@ -644,7 +659,7 @@ HFONT font(FontId id) {
     case F_BODY_B: d = {14, FW_SEMIBOLD, L"Segoe UI Semibold"}; break;
     case F_SECTION: d = {12, FW_BOLD, L"Segoe UI"}; break;
     case F_H1: d = {26, FW_SEMIBOLD, L"Segoe UI Semibold"}; break;
-    case F_HERO: d = {40, FW_BOLD, L"Segoe UI"}; break;
+    case F_HERO: d = {38, FW_NORMAL, L"Michroma"}; break;  // (built in: resource 4, launcher\fonts, SIL Open Font License)
     case F_HERO_SUB: d = {15, FW_NORMAL, L"Segoe UI"}; break;
     case F_BTN: d = {14, FW_SEMIBOLD, L"Segoe UI Semibold"}; break;
     case F_PLAY: d = {18, FW_BOLD, L"Segoe UI"}; break;
@@ -1211,9 +1226,12 @@ wstring board_busy() {
 void controls_close();
 wstring keys_file();  // game_updates.inc
 namespace gamebuild { bool source_here(); extern std::atomic<bool> g_running; void cancel(); }  // game_build.inc
+bool server_start();
+void server_release();
 void start_game() {
     controls_close();  // force feedback needs the wheelbase to itself
     save_now();
+    if (cfg_int(L"local_server")) server_start();  // Track Editor: the game signs in to GT6LocalServer on this PC
     // the key file for DLC, the one the launcher uses (it can sit anywhere in the game files folder)
     const wstring keys = keys_file();
     SetEnvironmentVariableW(L"GT6_PS3_KEYS", file_exists(keys) ? keys.c_str() : nullptr);
@@ -1236,6 +1254,7 @@ void start_game() {
     CloseHandle(pi.hThread);
     if (cfg_int(L"close_on_play")) {
         CloseHandle(pi.hProcess);
+        server_release();
         DestroyWindow(g_main);
         return;
     }
@@ -1460,19 +1479,141 @@ wstring exe_date() {
     swprintf(b, 64, L"Game build %d %s, %02d:%02d", st.wDay, mon[st.wMonth - 1], st.wHour, st.wMinute);
     return b;
 }
+// ---- Home page pictures: the ones built in (resource 100 on, launcher\home_slides), in a shuffled order, each shown
+// for a few seconds and then faded into the next. Only two are kept in memory, already cropped and scaled to the picture
+// area, so a fade frame is two plain copies. It rests while the game runs, on other pages and when minimised.
+#include "home_slides.inc"
+namespace slides {
+const int kCount = (int)(sizeof(kSlideCaptions) / sizeof(kSlideCaptions[0]));
+const DWORD kShowMs = 7000, kFadeMs = 1000;
+std::vector<int> order;
+int at;            // which of order is showing
+DWORD fade_start;  // nonzero while the next one fades in
+struct Fitted {
+    int n = -1;
+    gp::Bitmap* bmp = nullptr;
+};
+Fitted cache[2];
+int cache_w, cache_h;
+
+gp::Bitmap* load(int n) {
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    HRSRC res = FindResourceW(inst, MAKEINTRESOURCEW(100 + n), MAKEINTRESOURCEW(10) /*RT_RCDATA*/);
+    if (!res) return nullptr;
+    DWORD size = SizeofResource(inst, res);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, size);
+    memcpy(GlobalLock(mem), LockResource(LoadResource(inst, res)), size);
+    GlobalUnlock(mem);
+    IStream* st = nullptr;
+    gp::Bitmap* b = nullptr;
+    if (SUCCEEDED(CreateStreamOnHGlobal(mem, TRUE, &st))) {
+        b = gp::Bitmap::FromStream(st);
+        st->Release();
+    }
+    if (b && b->GetLastStatus() != gp::Ok) {
+        delete b;
+        b = nullptr;
+    }
+    return b;
+}
+// Picture n cropped to fill w x h pixels (the middle of it), as it will be drawn
+gp::Bitmap* fit(int n, int w, int h) {
+    gp::Bitmap* src = load(n);
+    if (!src) return nullptr;
+    auto* dst = new gp::Bitmap(w, h, PixelFormat32bppPARGB);
+    {
+        gp::Graphics g(dst);
+        g.SetInterpolationMode(gp::InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(gp::PixelOffsetModeHalf);
+        const float iw = (float)src->GetWidth(), ih = (float)src->GetHeight();
+        const float scale = std::max(w / iw, h / ih);
+        gp::ImageAttributes ia;
+        ia.SetWrapMode(gp::WrapModeTileFlipXY);  // (no see-through rim from the filter at the edges)
+        g.DrawImage(src, gp::RectF(0, 0, (float)w, (float)h), (iw - w / scale) / 2, (ih - h / scale) / 2, w / scale, h / scale, gp::UnitPixel, &ia);
+    }
+    delete src;
+    return dst;
+}
+gp::Bitmap* picture(int n, int w, int h) {
+    if (w != cache_w || h != cache_h) {  // (the window changed size)
+        for (auto& c : cache) {
+            delete c.bmp;
+            c = {};
+        }
+        cache_w = w;
+        cache_h = h;
+    }
+    for (auto& c : cache)
+        if (c.n == n) return c.bmp;
+    // (only the one showing and the next are ever asked for: replace whichever is neither)
+    const int cur = order[at], next = order[(at + 1) % kCount];
+    Fitted* slot = &cache[0];
+    for (auto& c : cache)
+        if (c.n != cur && c.n != next) {
+            slot = &c;
+            break;
+        }
+    delete slot->bmp;
+    *slot = {n, fit(n, w, h)};
+    return slot->bmp;
+}
+void start() {
+    for (int i = 0; i < kCount; i++) order.push_back(i);
+    std::shuffle(order.begin(), order.end(), std::minstd_rand(GetTickCount()));  // (a different one first each time)
+    if (kCount > 1) SetTimer(g_main, TIMER_SLIDES, kShowMs, nullptr);
+}
+float fade_amount() {
+    if (!fade_start) return 0;
+    float t = std::clamp((GetTickCount() - fade_start) / (float)kFadeMs, 0.f, 1.f);
+    return t * t * (3 - 2 * t);
+}
+void tick() {
+    if (fade_start) {
+        if (GetTickCount() - fade_start >= kFadeMs) {
+            at = (at + 1) % kCount;
+            fade_start = 0;
+            SetTimer(g_main, TIMER_SLIDES, kShowMs, nullptr);
+        }
+        InvalidateRect(g_main, nullptr, FALSE);
+        return;
+    }
+    if (g_page != P_HOME || g_game || IsIconic(g_main) || !cache_w) return;
+    picture(order[(at + 1) % kCount], cache_w, cache_h);  // (made now, so the fade's first frame doesn't wait for it)
+    fade_start = std::max<DWORD>(GetTickCount(), 1);
+    SetTimer(g_main, TIMER_SLIDES, 30, nullptr);
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+// Fills x, y, w, h (layout units); false with nothing built in
+bool draw(float x, float y, float w, float h) {
+    if (!kCount) return false;
+    const int px0 = (int)std::floor(x * g_s), py0 = (int)std::floor(y * g_s);
+    const int pw = (int)std::ceil((x + w) * g_s) - px0, ph = (int)std::ceil((y + h) * g_s) - py0;
+    if (pw <= 0 || ph <= 0) return false;
+    gp::Bitmap* cur = picture(order[at], pw, ph);
+    if (!cur) return false;
+    const auto old_mode = g_g->GetInterpolationMode();
+    g_g->SetInterpolationMode(gp::InterpolationModeNearestNeighbor);  // (already the right size)
+    const gp::Rect dst(px0, py0, pw, ph);
+    g_g->DrawImage(cur, dst, 0, 0, pw, ph, gp::UnitPixel);
+    const float t = fade_amount();
+    if (t > 0) {
+        if (gp::Bitmap* next = picture(order[(at + 1) % kCount], pw, ph)) {
+            gp::ColorMatrix cm = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, t, 0}, {0, 0, 0, 0, 1}}};
+            gp::ImageAttributes ia;
+            ia.SetColorMatrix(&cm);
+            g_g->DrawImage(next, dst, 0, 0, pw, ph, gp::UnitPixel, &ia);
+        }
+    }
+    g_g->SetInterpolationMode(old_mode);
+    return true;
+}
+const wchar_t* caption() { return kCount ? kSlideCaptions[order[fade_amount() > 0.5f ? (at + 1) % kCount : at]] : L""; }
+}  // namespace slides
+
 void draw_home(float x0, float y0) {
     const float hero_h = std::max(530.f, kH - y0 - 150);  // (the picture fills a taller window; the tiles stay at the bottom)
     float cw = kW - x0;
-    if (g_hero) {
-        float iw = (float)g_hero->GetWidth(), ih = (float)g_hero->GetHeight();
-        float scale = std::max(cw / iw, hero_h / ih);
-        float dw = iw * scale, dh = ih * scale;
-        gp::RectF dst(x0 * g_s, y0 * g_s, cw * g_s, hero_h * g_s);
-        g_g->SetInterpolationMode(gp::InterpolationModeHighQualityBicubic);
-        g_g->DrawImage(g_hero, dst, (dw - cw) / 2 / scale, (dh - hero_h) / 2 / scale, cw / scale, hero_h / scale, gp::UnitPixel);
-    } else {
-        fill(x0, y0, cw, hero_h, C_CARD);
-    }
+    if (!slides::draw(x0, y0, cw, hero_h)) fill(x0, y0, cw, hero_h, C_CARD);
     // fade into the page, and darken behind the title
     gp::RectF fade(x0 * g_s, (y0 + hero_h - 310) * g_s, cw * g_s, 310 * g_s + 1);
     gp::LinearGradientBrush fb(fade, col(C_BG, 0), col(C_BG, 255), gp::LinearGradientModeVertical);
@@ -1483,10 +1624,20 @@ void draw_home(float x0, float y0) {
     sb.SetWrapMode(gp::WrapModeTileFlipXY);
     g_g->FillRectangle(&sb, side);
 
+    // the picture's car, top right, on a soft shade
+    if (const wchar_t* cap = slides::caption(); *cap) {
+        gp::RectF top(x0 * g_s, y0 * g_s, cw * g_s, 90 * g_s);
+        gp::LinearGradientBrush tb(top, col(C_BG, 150), col(C_BG, 0), gp::LinearGradientModeVertical);
+        tb.SetWrapMode(gp::WrapModeTileFlipXY);
+        g_g->FillRectangle(&tb, top);
+        text(cap, x0 + cw - kPad - 400, y0 + 18, 400, 22, F_SMALL, C_MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
     float x = x0 + kPad;
     const float ty0 = y0 + hero_h - 230;  // title block
-    text(L"GRAN TURISMO 6", x, ty0, 620, 54, F_HERO, C_TEXT);
-    text(L"Native PC port  \u00b7  " + exe_date(), x + 2, ty0 + 52, 620, 24, F_HERO_SUB, C_TEXT);
+    text(L"GRAN TURISMO 6", x, ty0, 720, 54, F_HERO, C_TEXT);
+    rrect(x + 2, ty0 + 70, 36, 3, 1.5f, C_ACCENT);  // (a short red rule in front of the line under the title)
+    text(L"Native PC port  \u00b7  " + exe_date(), x + 48, ty0 + 59, 620, 24, F_HERO_SUB, C_TEXT);
 
     bool running = g_game != nullptr;
     const float py = ty0 + 92;
@@ -1698,6 +1849,132 @@ void draw_advanced(float x, float y) {
     y += 36 + 24;
     g_page_h[P_ADVANCED] = y + g_scroll[P_ADVANCED];
 }
+// ---- Track Editor page -------------------------------------------------------------------------
+HANDLE g_server_proc = nullptr;
+wstring editor_dir() {
+    const wstring b = folder_of(g_cfg[L"gt6_exe"]);
+    for (const wstring& d : {b + L"\\editor", b + L"\\..\\editor"})
+        if (file_exists(d + L"\\index.html")) return d;
+    return b + L"\\editor";
+}
+// server_dir in the ini, else next to the game, else where it was first set up
+wstring server_dir() {
+    const auto sd = g_cfg.find(L"server_dir");  // (find: [] would add an empty server_dir= to the ini)
+    if (sd != g_cfg.end() && !sd->second.empty() && file_exists(sd->second + L"\\GT6LocalServer.exe")) return sd->second;
+    const wstring b = folder_of(g_cfg[L"gt6_exe"]);
+    std::vector<wstring> tries = {b + L"\\server", b + L"\\..\\server", b + L"\\GT6LocalServer", b + L"\\..\\GT6LocalServer"};
+    wchar_t prof[MAX_PATH];
+    if (GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH)) tries.push_back(wstring(prof) + L"\\Downloads\\PS3\\RPCS3\\GT6LocalServer");
+    for (const wstring& d : tries)
+        if (file_exists(d + L"\\GT6LocalServer.exe")) return d;
+    return L"";
+}
+int server_port() { int p = _wtoi(g_cfg[L"server_port"].c_str()); return p > 0 ? p : 8086; }
+bool server_running() {
+    if (!g_server_proc) return false;
+    if (WaitForSingleObject(g_server_proc, 0) == WAIT_TIMEOUT) return true;
+    CloseHandle(g_server_proc);
+    g_server_proc = nullptr;
+    return false;
+}
+bool server_start() {
+    if (server_running()) return true;
+    const wstring d = server_dir();
+    if (d.empty()) return false;
+    edhost::fix_themes(d);
+    const auto oid = g_cfg.find(L"online_id");  // (find: [] would add an empty online_id= to the ini)
+    const wstring id = oid == g_cfg.end() || oid->second.empty() ? L"KILLAKIWI" : oid->second;
+    wstring cmd = L"\"" + d + L"\\GT6LocalServer.exe\" --port " + std::to_wstring(server_port()) + L" --data \"" + d + L"\\data\" --online-id " + id;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, d.c_str(), &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    g_server_proc = pi.hProcess;
+    return true;
+}
+void server_stop() {
+    if (!g_server_proc) return;
+    TerminateProcess(g_server_proc, 0);
+    WaitForSingleObject(g_server_proc, 3000);
+    CloseHandle(g_server_proc);
+    g_server_proc = nullptr;
+}
+void server_release() {  // leave it running for the game after the launcher closes
+    if (g_server_proc) CloseHandle(g_server_proc);
+    g_server_proc = nullptr;
+}
+const UINT WM_EDITOR_SAVED = WM_APP + 41;
+bool g_editor_open = false;  // the Track Editor page shows the page itself, not the settings
+void open_editor_in_browser() { ShellExecuteW(g_main, L"open", L"http://127.0.0.1:8088/", nullptr, nullptr, SW_SHOWNORMAL); }
+void editor_view_failed() {
+    g_editor_open = false;
+    open_editor_in_browser();
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+RECT editor_view_rect() {
+    return {(LONG)(kSide * g_s), (LONG)(46 * g_s), (LONG)(kW * g_s), (LONG)(kH * g_s)};
+}
+void open_track_editor() {
+    server_start();
+    edhost::g_after_save = [] { return SendMessageW(g_main, WM_EDITOR_SAVED, 0, 0) != 0; };
+    edhost::g_long_courses = [] { return cfg_int(L"long_courses") != 0; };
+    if (!edhost::start(editor_dir(), server_dir(), server_port())) {
+        ask(L"Couldn't open the editor", L"Port 8088 on this PC is already in use.", L"OK", L"", nullptr);
+    } else if (wv::open(g_main, editor_view_rect(), L"http://127.0.0.1:8088/", editor_view_failed)) {
+        g_editor_open = true;
+        g_scroll[P_EDITOR] = 0;
+    } else {
+        open_editor_in_browser();
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+void choose_server_folder() {
+    BROWSEINFOW bi{};
+    bi.hwndOwner = g_main;
+    bi.lpszTitle = L"The folder with GT6LocalServer.exe";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    if (PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi)) {
+        wchar_t path[MAX_PATH];
+        if (SHGetPathFromIDListW(pidl, path)) {
+            g_cfg[L"server_dir"] = path;
+            save_now();
+        }
+        CoTaskMemFree(pidl);
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+void draw_editor(float x, float y) {
+    if (g_editor_open) {
+        button(L"Server and options", kSide + 8, 6, 170, 34, [] { g_editor_open = false; InvalidateRect(g_main, nullptr, FALSE); });
+        button(L"Open in browser", kSide + 186, 6, 160, 34, [] { open_editor_in_browser(); });
+        g_page_h[P_EDITOR] = kH;
+        return;
+    }
+    y = draw_options(P_EDITOR, x, draw_page_title(P_EDITOR, x, y));
+    y += 12;
+    draw_section(L"Server", x, y);
+    y += 26;
+    const wstring d = server_dir();
+    const bool up = server_running();
+    rrect(x, y, kCW, 62, 10, C_CARD);
+    text(d.empty() ? L"GT6LocalServer not found" : up ? L"Running on this PC" : L"Not running", x + 16, y + 8, kCW - 32, 24, F_VALUE, C_TEXT);
+    text(d.empty() ? L"Choose the folder with GT6LocalServer.exe." : d, x + 16, y + 34, kCW - 32, 20, F_BODY, C_MUTED);
+    y += 72;
+    if (up) button(L"Stop server", x, y, 150, 36, [] { server_stop(); InvalidateRect(g_main, nullptr, FALSE); });
+    else button(L"Start server", x, y, 150, 36, [] { server_start(); InvalidateRect(g_main, nullptr, FALSE); });
+    button(L"Choose folder", x + 160, y, 150, 36, [] { choose_server_folder(); });
+    y += 56;
+    draw_section(L"Track Editor", x, y);
+    y += 26;
+    rrect(x, y, kCW, 106, 10, C_CARD);
+    text(L"Draw a course and race it", x + 16, y + 8, kCW - 32, 24, F_VALUE, C_TEXT);
+    text(L"Opens here in the launcher. Options in the editor can show QR codes for a phone on the same network, for its browser or for the Android app. Windows may then ask to allow the launcher on private networks: that's what lets the phone connect.", x + 16, y + 32, kCW - 32, 66, F_BODY, C_MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK);
+    y += 116;
+    button(L"Open Track Editor", x, y, 190, 36, [] { open_track_editor(); });
+    y += 36 + 24;
+    g_page_h[P_EDITOR] = y + g_scroll[P_EDITOR];
+}
 void draw_cheats(float x, float y) {
     float top = draw_page_title(P_CHEATS, x, y);
     float end = draw_options(P_CHEATS, x, top);
@@ -1761,6 +2038,13 @@ void draw_nav_icon(int page, float x, float cy, COLORREF c) {
         rrect_line(x, cy - 8, 16, 16, 8, c, w);
         line(x, cy, x + 16, cy, c, w);
         line(x + 8, cy, x + 8, cy + 8, c, w);
+        break;
+    case P_EDITOR:
+        line(x, cy + 6, x + 4, cy - 2, c, w);
+        line(x + 4, cy - 2, x + 9, cy + 3, c, w);
+        line(x + 9, cy + 3, x + 16, cy - 6, c, w);
+        circle(x, cy + 6, 2.0f, c);
+        circle(x + 16, cy - 6, 2.0f, c);
         break;
     case P_CHEATS:
         line(x + 8, cy - 7, x + 8, cy + 7, c, w);
@@ -1829,16 +2113,18 @@ void draw_sidebar() {
         hit(bx, by, bs, bs, [] { toggle_fullscreen(); });
     }
     float y = 82;
+    // 38 apart when the window is tall enough, closer in the smallest window: the list, the manual link and Play must fit
+    const float step = std::clamp(std::floor((kH - 224) / (float)P_COUNT), 34.f, 38.f), rh = std::min(34.f, step - 2);
     for (int p = 0; p < P_COUNT; p++) {
-        bool cur = g_page == p, ho = hot(12, y, kSide - 24, 34);
-        if (cur) rrect(12, y, kSide - 24, 34, 8, C_CARD_HI);
-        else if (ho) rrect(12, y, kSide - 24, 34, 8, C_CARD);
-        if (cur) rrect(12, y + 7, 3, 20, 1.5f, C_ACCENT);
-        draw_nav_icon(p, 26, y + 17, cur ? C_TEXT : C_MUTED);
-        text(kPageNames[p], 54, y, kSide - 66, 34, cur ? F_BODY_B : F_NAV, cur ? C_TEXT : C_MUTED);
+        bool cur = g_page == p, ho = hot(12, y, kSide - 24, rh);
+        if (cur) rrect(12, y, kSide - 24, rh, 8, C_CARD_HI);
+        else if (ho) rrect(12, y, kSide - 24, rh, 8, C_CARD);
+        if (cur) rrect(12, y + rh / 2 - 10, 3, 20, 1.5f, C_ACCENT);
+        draw_nav_icon(p, 26, y + rh / 2, cur ? C_TEXT : C_MUTED);
+        text(kPageNames[p], 54, y, kSide - 66, rh, cur ? F_BODY_B : F_NAV, cur ? C_TEXT : C_MUTED);
         Page target = (Page)p;
-        hit(12, y, kSide - 24, 34, [target] { goto_page(target); });
-        y += 38;  // (12 pages: the list ends above the manual link and Play)
+        hit(12, y, kSide - 24, rh, [target] { goto_page(target); });
+        y += step;
     }
     // the official online manual, in the browser
     {
@@ -1932,6 +2218,7 @@ void paint(HDC out) {
     case P_HOME: draw_home(kSide, 0); break;
     case P_FILES: draw_files(x, y); break;
     case P_ADVANCED: draw_advanced(x, y); break;
+    case P_EDITOR: draw_editor(x, y); break;
     case P_CHEATS: draw_cheats(x, y); break;
     case P_SAVES: draw_saves(x, y); break;
     case P_GARAGE: draw_garage(x, y); break;
@@ -1949,6 +2236,8 @@ void paint(HDC out) {
         float th = kH * frac, ty = (kH - th) * (scroll / (g_page_h[g_page] - kH));
         rrect(kW - 8, ty + 4, 4, th - 8, 2, C_LINE);
     }
+    if (g_page == P_EDITOR && g_editor_open) wv::move(editor_view_rect());  // (the window can be resized)
+    wv::show(g_page == P_EDITOR && g_editor_open && !g_confirm.open);
     g_view = {0, 0, kW, kH};
     draw_sidebar();
     if (g_dd.open) {
@@ -1988,6 +2277,7 @@ void update_edits_visible() {
     for (int i = 0; i < kNumPaths; i++)
         if (g_edits[i]) ShowWindow(g_edits[i], show ? SW_SHOWNA : SW_HIDE);
     garage_edits_visible(g_page == P_GARAGE && !g_confirm.open);
+    oppp::edits_visible(g_page == P_OPPONENTS && !g_confirm.open);
 }
 void g_garage_stale() {
     garage_page::g_loaded = false;
@@ -2282,11 +2572,13 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             for (int i = 0; i < kNumPaths; i++)
                 if ((HWND)lp == g_edits[i]) edit_changed(i);
         if (HIWORD(wp) == EN_CHANGE) garage_edit_changed((HWND)lp);
+        if (HIWORD(wp) == EN_CHANGE) oppp::edit_changed((HWND)lp);
         return 0;
     case WM_TIMER:
         if (wp == TIMER_CAPTURE) capture_poll();
         if (wp == TIMER_UPD) InvalidateRect(h, nullptr, FALSE);
         if (wp == TIMER_CONTROLS) ctl::poll();
+        if (wp == TIMER_SLIDES) slides::tick();
         if (wp == TIMER_GAME && g_hdr_setup_running) {
             hdr_setup_poll();
             return 0;
@@ -2386,8 +2678,20 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_CAPS_READY:        InvalidateRect(h, nullptr, FALSE);
         return 0;
+    case WM_EDITOR_SAVED: {  // the server only reads a course's scenery name when it starts
+        const wstring d = server_dir();
+        if (d.empty() || !server_running()) return 0;
+        server_stop();
+        edhost::fix_themes(d);
+        const bool up = server_start();
+        InvalidateRect(h, nullptr, FALSE);
+        return up;
+    }
     case WM_DESTROY:
         save_window();
+        wv::close();
+        edhost::stop();
+        if (!g_game) server_stop();  // a game still playing keeps its server
         PostQuitMessage(0);
         return 0;
     }
@@ -2396,7 +2700,9 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
+int hud_preview_serve();  // launcher/hud_render.cpp: the HUD layout page's picture, drawn by the game's own HUD code
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
+    if (wcsstr(cmdline, L"--hud-serve")) return hud_preview_serve();  // (the launcher's own helper copy: no window)
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     // Sharp on every display, each at its own scale (the manifest asks for this too; older Windows: the main display's scale)
     if (auto pmv2 = user32_fn<BOOL(WINAPI*)(HANDLE)>("SetProcessDpiAwarenessContext"); !pmv2 || !pmv2((HANDLE)-4 /*PER_MONITOR_AWARE_V2*/))
@@ -2422,18 +2728,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
     g_s = g_dpi = GetDeviceCaps(screen, LOGPIXELSX) / 96.f;
     ReleaseDC(nullptr, screen);
 
-    // the banner picture is compiled in
-    if (HRSRC res = FindResourceW(inst, MAKEINTRESOURCEW(2), MAKEINTRESOURCEW(10) /*RT_RCDATA*/)) {
-        DWORD size = SizeofResource(inst, res);
-        const void* data = LockResource(LoadResource(inst, res));
-        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, size);
-        memcpy(GlobalLock(mem), data, size);
-        GlobalUnlock(mem);
-        IStream* st = nullptr;
-        if (SUCCEEDED(CreateStreamOnHGlobal(mem, TRUE, &st))) {
-            g_hero = gp::Bitmap::FromStream(st);
-            st->Release();
-        }
+    // the Home title's font is compiled in (for this program only: nothing is installed)
+    if (HRSRC res = FindResourceW(inst, MAKEINTRESOURCEW(4), MAKEINTRESOURCEW(10) /*RT_RCDATA*/)) {
+        DWORD fonts = 0;
+        AddFontMemResourceEx(LockResource(LoadResource(inst, res)), SizeofResource(inst, res), nullptr, &fonts);
     }
     if (HRSRC res = FindResourceW(inst, MAKEINTRESOURCEW(3), MAKEINTRESOURCEW(10) /*RT_RCDATA*/)) {  // the HUD layout's race picture
         DWORD size = SizeofResource(inst, res);
@@ -2475,6 +2773,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
         SendMessageW(g_edits[i], WM_SETFONT, (WPARAM)edit_font, TRUE);
     }
     create_garage_edits(inst, edit_font);
+    slides::start();
     relayout();  // (the text boxes in their places at the window's scale)
     // --page N opens on that page (--tab is the older name)
     const wchar_t* t = wcsstr(cmdline, L"--page ");

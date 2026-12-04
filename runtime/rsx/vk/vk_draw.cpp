@@ -1475,6 +1475,10 @@ static void flush() {
             // the RSX only looks at the low 28 bits of an IO offset.
             if (!ea && (idma & 0xF)) ea = rsx::io_to_ea(ia & 0x0FFFFFFF);
             bool u16 = (idma >> 4) & 1;
+            if (!ea) {  // an offset with no IO mapping: leaves raw empty, so the draw is dropped below
+                static int logged;
+                if (logged++ < 20) LOGW("RSX: index buffer at unmapped IO offset %08x", ia);
+            } else
             for (auto& r : g_ranges) {
                 const size_t at = raw.size();
                 raw.resize(at + r.count);

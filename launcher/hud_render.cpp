@@ -126,7 +126,38 @@ static bool render(const char* ini, int w, int h, const char* raw, const char* t
     return true;
 }
 
-// With --serve it stays open for the launcher: each line on standard input is "<ini>|<w>|<h>|<raw>|<txt>|<page>", and
+#ifdef HUD_PREVIEW_IN_LAUNCHER
+// Built into "GT6 Launcher.exe": the launcher starts a second copy of itself with --hud-serve, which runs this. The same
+// line protocol as --serve below, read and written with the standard handles (a windowed program has no console stdio).
+int hud_preview_serve() {
+    host_time_us();
+    Sleep(2);
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
+    std::string buf;
+    char chunk[512];
+    DWORD got = 0;
+    while (ReadFile(in, chunk, sizeof(chunk), &got, nullptr) && got) {
+        buf.append(chunk, got);
+        size_t e;
+        while ((e = buf.find('\n')) != std::string::npos) {
+            std::string line = buf.substr(0, e);
+            buf.erase(0, e + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            char* part[6] = {};
+            int n = 0;
+            for (char* q = line.data(); n < 6 && q;) {
+                part[n++] = q;
+                q = strchr(q, '|');
+                if (q) *q++ = 0;
+            }
+            const bool done = n >= 5 && render(part[0], atoi(part[1]), atoi(part[2]), part[3], part[4], n > 5 ? atoi(part[5]) : 0);
+            DWORD put = 0;
+            WriteFile(out, done ? "ok\n" : "fail\n", done ? 3 : 5, &put, nullptr);
+        }
+    }
+    return 0;
+}
+#else// With --serve it stays open for the launcher: each line on standard input is "<ini>|<w>|<h>|<raw>|<txt>|<page>", and
 // "ok" or "fail" goes back on standard output when the files are written.
 int main(int argc, char** argv) {
     host_time_us();
@@ -154,3 +185,4 @@ int main(int argc, char** argv) {
     if (argc < 6) return 1;
     return render(argv[1], atoi(argv[2]), atoi(argv[3]), argv[4], argv[5], argc > 6 ? atoi(argv[6]) : 0) ? 0 : 2;
 }
+#endif

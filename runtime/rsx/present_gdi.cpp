@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "core/hud.h"
 #include "core/settings.h"
 #include "core/triple.h"
 #include "rsx/renderer.h"
@@ -52,9 +53,15 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SETCURSOR:  // launcher setting: no pointer over the picture
-        if (g_settings.hide_cursor && LOWORD(lp) == HTCLIENT) {
+        if (g_settings.hide_cursor && LOWORD(lp) == HTCLIENT && !hud_editing()) {
             SetCursor(nullptr);
             return TRUE;
+        }
+        break;
+    case WM_MOUSEWHEEL:  // resizes a HUD piece while they're being moved (F6)
+        if (hud_editing()) {
+            hud_wheel(GET_WHEEL_DELTA_WPARAM(wp));
+            return 0;
         }
         break;
     }

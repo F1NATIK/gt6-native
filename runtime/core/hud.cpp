@@ -1305,9 +1305,9 @@ Rect g_piece_def[HUD_PIECES], g_piece_at[HUD_PIECES];  // each piece's default p
 Rect g_piece_at2[HUD_PIECES];                           // the same on the second display
 void place(int piece, int w, int h, int win_w, int win_h, int& x, int& y) {
     if (g_d2) {
-        const int* pos = g_settings.hud2_pos[piece];
-        if (pos[0] >= 0) x = pos[0] * win_w / 100;
-        if (pos[1] >= 0) y = pos[1] * win_h / 100;
+        const float* pos = g_settings.hud2_pos[piece];
+        if (pos[0] >= 0) x = (int)(pos[0] * win_w / 100 + 0.5f);
+        if (pos[1] >= 0) y = (int)(pos[1] * win_h / 100 + 0.5f);
         x = std::max(0, std::min(x, win_w - w));
         y = std::max(0, std::min(y, win_h - h));
         g_piece_at2[piece] = {x, y, w, h};
@@ -2651,6 +2651,25 @@ void save_place(int i) {
     LOGI("hud: %s placed at %.2f%%, %.2f%%", PIECE_NAMES[i], g_settings.hud_pos[i][0], g_settings.hud_pos[i][1]);
 }
 
+// The mouse wheel while moving: the piece under the mouse gets bigger or smaller by 5% a notch (hud_<piece>_size, the
+// radar's hud_radar_size), saved at once. The window's thread adds the notches up; edit_input uses them.
+std::atomic<int> g_wheel{0};
+void resize_piece(int i, int notches) {
+    char v[16];
+    std::string key;
+    int now;
+    if (i == HUD_RADAR) {
+        now = g_settings.hud_radar_size = std::max(25, std::min(g_settings.hud_radar_size + 5 * notches, 300));
+        key = "hud_radar_size";
+    } else {
+        now = g_settings.hud_piece_size[i] = std::max(25, std::min(g_settings.hud_piece_size[i] + 5 * notches, 300));
+        key = std::string("hud_") + PIECE_IDS[i] + "_size";
+    }
+    snprintf(v, sizeof(v), "%d", now);
+    if (!live_settings_save(key.c_str(), v)) LOGW("hud: couldn't save %s", key.c_str());
+    LOGI("hud: %s size %d%%", PIECE_NAMES[i], now);
+}
+
 void edit_input(int pic_x, int pic_y, int pic_w, int pic_h) {
     HWND wnd = FindWindowW(L"GT6Native", nullptr);
     const bool fg = wnd && GetForegroundWindow() == wnd;
@@ -2662,6 +2681,7 @@ void edit_input(int pic_x, int pic_y, int pic_w, int pic_h) {
     }
     g_f6_was = f6;
     const bool lmb = fg && (GetAsyncKeyState(VK_LBUTTON) & 0x8000), rmb = fg && (GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+    const int wheel = g_wheel.exchange(0);  // (taken every frame, so turns from before F6 don't count)
     if (!g_edit || !fg) {
         g_lmb_was = lmb, g_rmb_was = rmb, g_hot_piece = -1;
         if (g_drag >= 0) save_place(g_drag), g_drag = -1;
@@ -2690,6 +2710,10 @@ void edit_input(int pic_x, int pic_y, int pic_w, int pic_h) {
         g_settings.hud_pos[g_drag][1] = ny * 100.0f / pic_h;
     }
     if (!lmb && g_lmb_was && g_drag >= 0) save_place(g_drag), g_drag = -1;
+    if (wheel && g_hot_piece >= 0) {
+        const int notches = wheel / 120 ? wheel / 120 : (wheel > 0 ? 1 : -1);  // (fine-scrolling mice send less than 120)
+        resize_piece(g_hot_piece, notches);
+    }
     if (rmb && !g_rmb_was && g_hot_piece >= 0) {
         g_settings.hud_pos[g_hot_piece][0] = g_settings.hud_pos[g_hot_piece][1] = -1;
         save_place(g_hot_piece);
@@ -2711,9 +2735,9 @@ Rect draw_edit(Painter& p, int pic_w, int pic_h) {
         p.fill_round(x - 2, std::max((float)g_pic_y, y - 18 * u), tw, 15 * u, 4 * u, hot ? 0xFF34C6B4 : 0xD0FFFFFF);
         p.text(PIECE_NAMES[i], x + 4 * u, std::max((float)g_pic_y, y - 18 * u), tw - 8 * u, 15 * u, 8.5f, true, 0xFF06221F, 0);
     }
-    const float bw = 520 * u, bh = 26 * u, bx = g_pic_x + (pic_w - bw) / 2, by = g_pic_y + 12 * u;
+    const float bw = 620 * u, bh = 26 * u, bx = g_pic_x + (pic_w - bw) / 2, by = g_pic_y + 12 * u;
     p.fill_round(bx, by, bw, bh, 8 * u, 0xE0101418);
-    p.text("Moving the HUD: drag a piece  \xC2\xB7  right-click puts it back  \xC2\xB7  F6 to finish", bx, by, bw, bh, 9, true, 0xFFE5ECF0, 1);
+    p.text("Moving the HUD: drag a piece  \xC2\xB7  wheel resizes  \xC2\xB7  right-click puts it back  \xC2\xB7  F6 to finish", bx, by, bw, bh, 9, true, 0xFFE5ECF0, 1);
     return {g_pic_x, g_pic_y, pic_w, pic_h};
 }
 // Our digital speedo and tacho with warning lamps (the dash piece): a bar of shift lights across the top (green, yellow,
@@ -2898,7 +2922,7 @@ HUD_PIECE_FN(time, HUD_TIME)
 HUD_PIECE_FN(clock, HUD_CLOCK)
 HUD_PIECE_FN(rain, HUD_RAIN)
 // The compact tyres: four small tyres round a car outline, each filled to its tread left in its temperature's colour,
-// and beside each the readings hud_tyres_show picks, one short line each (84°, 78%, L 112%, a slip bar).
+// and beside each the readings hud_tyres_show picks, one short line each (84Â°, 78%, L 112%, a slip bar).
 Rect draw_tyres_compact(Painter& p, int win_w, int win_h) {
     const State& s = g_state;
     if (s.tyre_temp[0] < 0) return {0, 0, 0, 0};
@@ -3186,6 +3210,9 @@ void hud_init() {
     if (g_settings.rig) rig_start();
     LOGI("hud on: overlay %d, mfd %d", g_settings.hud_overlay, g_settings.hud_mfd);
 }
+
+void hud_wheel(int delta) { g_wheel += delta; }
+bool hud_editing() { return g_edit; }
 
 void hud_pad(u16& d1) {
     if (!g_on || !live()) return;

@@ -2,8 +2,8 @@
 // in it, and Install everything, which runs every setup step in order: updates, DLC, DLC licences, game program and firmware,
 // the game's first-boot install, then the shader cache when there is a list to build. Each step skips what's already in, so
 // pressing it again is safe and carries on after a stop. Saves are never touched. The Advanced tab keeps the separate steps
-// and every location. Files are found by what they are, not by folder names. No key values are read or shown here: only
-// the names in ps3_keys.txt.
+// and every location. Files are found by what they are, not by folder names. No key values are shown here: only the names
+// in ps3_keys.txt. When keys are missing, the scan makes or completes ps3_keys.txt from the player's own RPCS3 (key_finder.inc).
 // Included by gt6_launcher.cpp after file_locations.inc.
 
 namespace gamebuild { float draw(float x, float y); }  // game_build.inc: the Build GT6.exe section
@@ -21,6 +21,11 @@ struct Scan {
     std::vector<std::string> keys_missing;
     std::vector<wstring> raps, edats;
     std::vector<wstring> dlc_without_rap;  // DLC content ids with no .rap in the folder (free packs need none)
+    wstring rpcs3_here;                    // an rpcs3.exe inside the folder
+    wstring keys_from;                     // this scan added keys to ps3_keys.txt from this rpcs3.exe
+    wstring keys_taken;                    // the key file says it was made from this rpcs3.exe
+    std::set<std::string> keys_have;       // names in the key file with a value of the right length
+    bool rpcs3_none = false;               // keys were missing and no rpcs3.exe on this PC had them
 };
 
 // Key names, never values. The game program, its loader and the 4.93 firmware modules are all revision 0x1C.
@@ -75,6 +80,8 @@ void walk(const wstring& dir, int depth, Scan& s, std::vector<wstring>& pkgs, in
             pkgs.push_back(p);
         } else if (ends_with(n, L".pup")) {
             if (s.pup.empty() || !_wcsicmp(n, L"PS3UPDAT.PUP")) s.pup = p;
+        } else if (!_wcsicmp(n, L"rpcs3.exe")) {
+            if (s.rpcs3_here.empty()) s.rpcs3_here = p;
         } else if (!_wcsicmp(n, L"ps3_keys.txt")) {
             if (s.keys.empty()) s.keys = p;  // the folder's own files come before its sub-folders'
         } else if (ends_with(n, L".rap")) {
@@ -89,7 +96,40 @@ void walk(const wstring& dir, int depth, Scan& s, std::vector<wstring>& pkgs, in
 }
 wstring name_of(const wstring& p) { return p.substr(p.find_last_of(L"\\/") + 1); }
 
-Scan scan(const wstring& dir, const wstring& fallback_keys) {
+// Keys missing: take them from the player's RPCS3 into the key file (made in the folder when there's none). A search
+// that found nothing isn't repeated for 5 minutes, as the page rescans every 20 s.
+void keys_from_rpcs3(Scan& s, std::set<std::string>& names, const wstring& chosen_exe, const wstring& rpcs3_hdd0) {
+    const std::set<std::string> have = keyfind::usable(s.keys);
+    std::set<std::string> need;
+    for (const keyfind::Want& w : keyfind::kWant)
+        if (!have.count(w.name)) need.insert(w.name);
+    if (need.empty()) return;
+    static std::mutex m;
+    static wstring last;
+    static ULONGLONG last_when;
+    const wstring key = chosen_exe + L"|" + s.rpcs3_here + L"|" + rpcs3_hdd0 + L"|" + s.keys;
+    {
+        std::lock_guard<std::mutex> l(m);
+        if (key == last && GetTickCount64() - last_when < 300000) {
+            s.rpcs3_none = true;
+            return;
+        }
+    }
+    const keyfind::Found f = keyfind::best(keyfind::find_rpcs3({chosen_exe, s.rpcs3_here}, rpcs3_hdd0), need);
+    const wstring target = s.keys.empty() ? s.dir + L"\\ps3_keys.txt" : s.keys;
+    const std::vector<std::string> wrote = f.keys.empty() ? std::vector<std::string>() : keyfind::write(target, f, nullptr);
+    if (wrote.empty()) {
+        std::lock_guard<std::mutex> l(m);
+        last = key, last_when = GetTickCount64();
+        s.rpcs3_none = true;
+        return;
+    }
+    s.keys = target;
+    s.keys_from = f.from;
+    names = key_names(target);
+}
+
+Scan scan(const wstring& dir, const wstring& fallback_keys, const wstring& chosen_exe, const wstring& rpcs3_hdd0) {
     Scan s;
     s.dir = dir;
     s.dir_ok = !dir.empty() && dir_exists(dir);
@@ -98,7 +138,10 @@ Scan scan(const wstring& dir, const wstring& fallback_keys) {
     int budget = 20000;
     walk(dir, 4, s, pkgs, budget);
     if (s.keys.empty() && file_exists(fallback_keys)) s.keys = fallback_keys;
-    const std::set<std::string> names = key_names(s.keys);
+    std::set<std::string> names = key_names(s.keys);
+    keys_from_rpcs3(s, names, chosen_exe, rpcs3_hdd0);
+    s.keys_taken = keyfind::taken_from(s.keys);
+    s.keys_have = keyfind::usable(s.keys);
     pkg::u8 key[16];
     s.pkg_key = !s.keys.empty() && pkg::read_key(s.keys, key) == 2;
     for (const wstring& p : pkgs) {
@@ -109,10 +152,10 @@ Scan scan(const wstring& dir, const wstring& fallback_keys) {
     }
     std::stable_sort(s.updates.begin(), s.updates.end(), [](const pkg::Info& a, const pkg::Info& b) { return a.version < b.version; });
     for (const char* k : kKeysGame)
-        if (!names.count(k)) s.keys_missing.push_back(k);
+        if (!s.keys_have.count(k)) s.keys_missing.push_back(k);  // present with the right length
     if (!s.dlc.empty() || !s.edats.empty())
         for (const char* k : kKeysDlc)
-            if (!names.count(k)) s.keys_missing.push_back(k);
+            if (!s.keys_have.count(k)) s.keys_missing.push_back(k);  // present with the right length
     std::set<wstring> rap_names;
     for (const wstring& r : s.raps) {
         wstring n = name_of(r);
@@ -178,8 +221,8 @@ void start_scan(bool apply) {
     }
     g_scanning = true;
     g_apply_next |= apply;
-    std::thread([dir = files_dir(), keys = folder_of(g_cfg[L"gt6_exe"]) + L"\\ps3_keys.txt", wnd = g_main] {
-        PostMessageW(wnd, WM_ONECLICK_SCANNED, 0, (LPARAM) new Scan(scan(dir, keys)));
+    std::thread([dir = files_dir(), keys = folder_of(g_cfg[L"gt6_exe"]) + L"\\ps3_keys.txt", exe = cfg_get(L"rpcs3_exe"), ro = cfg_get(L"hdd0_read"), wnd = g_main] {
+        PostMessageW(wnd, WM_ONECLICK_SCANNED, 0, (LPARAM) new Scan(scan(dir, keys, exe, ro)));
     }).detach();
     InvalidateRect(g_main, nullptr, FALSE);
 }
@@ -215,6 +258,148 @@ void scanned(Scan* s) {
     if (s->dir_ok && (g_apply_next || first)) apply(*s, !g_apply_next);
     g_apply_next = false;
     InvalidateRect(g_main, nullptr, FALSE);
+}
+
+// For an RPCS3 the search didn't find: the chosen rpcs3.exe is tried first from then on.
+void pick_rpcs3() {
+    wchar_t buf[MAX_PATH] = L"rpcs3.exe";
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_main;
+    ofn.lpstrFilter = L"RPCS3\0rpcs3.exe\0Programs\0*.exe\0";
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Your rpcs3.exe";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    g_cfg[L"rpcs3_exe"] = plain_path(buf);
+    save_now();
+    start_scan(false);
+}
+
+// For players without RPCS3: download the official build, take the keys, delete it (key_finder.inc). Only on their press.
+keyfind::Download g_dl;
+std::atomic<int> g_dl_state;  // 0 idle, 1 downloading, 2 finished (g_dl_msg says how)
+bool g_dl_ok;
+wstring g_dl_msg;
+wstring g_dl_title;  // what the running download is
+// Every key the PC version can use, for the "Which keys are needed?" list (names and uses only).
+struct KeyInfo {
+    const char* name;
+    int digits;
+    const wchar_t* use;
+    bool optional;
+};
+const KeyInfo kKeyList[] = {
+    {"PKG_KEY", 32, L"Opens Sony's game update and DLC pkgs", false},
+    {"SCEPKG_ERK", 64, L"Opens the system packages inside PS3UPDAT.PUP", false},
+    {"SCEPKG_RIV", 32, L"Goes with SCEPKG_ERK", false},
+    {"SELF_APP_ERK_1C", 64, L"Decrypts the firmware modules the game needs (libsre, libfiber)", false},
+    {"SELF_APP_RIV_1C", 32, L"Goes with SELF_APP_ERK_1C", false},
+    {"SELF_NPDRM_ERK_1C", 64, L"Decrypts the game program from update 1.22 (EMAIN.SELF)", false},
+    {"SELF_NPDRM_RIV_1C", 32, L"Goes with SELF_NPDRM_ERK_1C", false},
+    {"NP_KLIC_KEY", 32, L"Unlocks the game program's licence", false},
+    {"NP_KLIC_FREE", 32, L"The licence key for free content, used with NP_KLIC_KEY", false},
+    {"EDAT_KEY_1", 32, L"Reads the DLC files (vou*.edat)", false},
+    {"RAP_KEY", 32, L"Turns a .rap licence into the key for a paid DLC pack", false},
+    {"RAP_PBOX", 32, L"Goes with RAP_KEY", false},
+    {"RAP_E1", 32, L"Goes with RAP_KEY", false},
+    {"RAP_E2", 32, L"Goes with RAP_KEY", false},
+    {"EDAT_KEY_0", 32, L"Reads older-format DLC files; only some DLC needs it", true},
+    {"SDAT_KEY", 32, L"Reads free (SDAT) DLC files; only some DLC needs it", true},
+    {"NP_OMAC_KEY_2", 32, L"Checks some DLC licence types; only some DLC needs it", true},
+};
+bool g_show_keys;
+
+// The game updates the folder is missing, above what's installed (sony_get.inc lists them all).
+std::vector<int> updates_missing(const Scan& s, int own) {
+    std::vector<int> v;
+    for (const sonyget::Update& u : sonyget::kUpdates) {
+        if (u.version <= own) continue;
+        bool have = false;
+        for (const pkg::Info& in : s.updates) have |= in.version == u.version;
+        if (!have) v.push_back(u.version);
+    }
+    return v;
+}
+void get_updates_download(std::vector<int> versions) {
+    if (g_dl_state == 1 || versions.empty()) return;
+    g_dl.done = 0, g_dl.total = 0, g_dl.cancel = false;
+    g_dl_title = L"Downloading " + std::to_wstring(versions.size()) + (versions.size() == 1 ? L" game update" : L" game updates") + L" from Sony";
+    g_dl_state = 1;
+    std::thread([] {
+        while (g_dl_state == 1) {
+            InvalidateRect(g_main, nullptr, FALSE);
+            Sleep(250);
+        }
+    }).detach();
+    std::thread([versions, dir = files_dir(), keys = folder_of(g_cfg[L"gt6_exe"]) + L"\\ps3_keys.txt", exe = cfg_get(L"rpcs3_exe"), ro = cfg_get(L"hdd0_read"), wnd = g_main] {
+        std::string err;
+        const int n = sonyget::get_updates(dir, versions, &g_dl, &err);
+        g_dl_ok = n == (int)versions.size();
+        g_dl_msg = g_dl_ok ? L"Got " + std::to_wstring(n) + L" game updates from Sony, each checked, in " + dir + L"\\UPDATES."
+                           : L"Got " + std::to_wstring(n) + L" of " + std::to_wstring(versions.size()) + L" updates; stopped: " + keyfind::widen(err) +
+                                 L". Press Get the updates again to carry on.";
+        g_dl_state = 2;
+        PostMessageW(wnd, WM_ONECLICK_SCANNED, 0, (LPARAM) new Scan(scan(dir, keys, exe, ro)));
+    }).detach();
+}
+
+// Firmware 4.93 from Sony's own update server (sony_get.inc), into the game files folder.
+void get_firmware_download() {
+    if (g_dl_state == 1) return;
+    g_dl.done = 0, g_dl.total = 0, g_dl.cancel = false;
+    g_dl_title = L"Downloading PS3 system software 4.93 from Sony";
+    g_dl_state = 1;
+    std::thread([] {
+        while (g_dl_state == 1) {
+            InvalidateRect(g_main, nullptr, FALSE);
+            Sleep(250);
+        }
+    }).detach();
+    std::thread([dir = files_dir(), keys = folder_of(g_cfg[L"gt6_exe"]) + L"\\ps3_keys.txt", exe = cfg_get(L"rpcs3_exe"), ro = cfg_get(L"hdd0_read"), wnd = g_main] {
+        std::string err;
+        const wstring path = sonyget::get_pup(dir, &g_dl, &err);
+        g_dl_ok = !path.empty();
+        g_dl_msg = g_dl_ok ? L"Got PS3UPDAT.PUP 4.93 from Sony, checked, saved to " + path + L"."
+                           : L"Couldn't get the firmware: " + keyfind::widen(err) + L".";
+        g_dl_state = 2;
+        PostMessageW(wnd, WM_ONECLICK_SCANNED, 0, (LPARAM) new Scan(scan(dir, keys, exe, ro)));
+    }).detach();
+}
+
+void get_keys_download() {
+    if (g_dl_state == 1) return;
+    g_dl.done = 0, g_dl.total = 0, g_dl.cancel = false;
+    g_dl_title = L"Getting the keys from RPCS3's official download";
+    g_dl_state = 1;
+    const wstring dir = files_dir();
+    const wstring target = g_scan && !g_scan->keys.empty() ? g_scan->keys : dir + L"\\ps3_keys.txt";
+    std::thread([] {  // keeps the progress moving on screen
+        while (g_dl_state == 1) {
+            InvalidateRect(g_main, nullptr, FALSE);
+            Sleep(250);
+        }
+    }).detach();
+    std::thread([dir, target, keys = folder_of(g_cfg[L"gt6_exe"]) + L"\\ps3_keys.txt", exe = cfg_get(L"rpcs3_exe"), ro = cfg_get(L"hdd0_read"), wnd = g_main] {
+        const keyfind::Found f = keyfind::from_download(&g_dl);
+        wstring msg;
+        bool ok = false;
+        if (!f.keys.empty()) {
+            std::string err;
+            const std::vector<std::string> w = keyfind::write(target, f, &err);
+            ok = !w.empty() || err.empty();
+            msg = !w.empty() ? L"Got " + std::to_wstring(w.size()) + L" keys from " + f.from + L", written to " + target + L". The download is deleted."
+                  : err.empty() ? L"ps3_keys.txt already had every key RPCS3 has."
+                                : L"Couldn't write " + target + L".";
+        } else {
+            msg = L"Couldn't get the keys: " + keyfind::widen(f.error) + L".";
+        }
+        g_dl_ok = ok;
+        g_dl_msg = msg;
+        g_dl_state = 2;
+        PostMessageW(wnd, WM_ONECLICK_SCANNED, 0, (LPARAM) new Scan(scan(dir, keys, exe, ro)));
+    }).detach();
 }
 
 void pick_folder() {
@@ -371,7 +556,7 @@ void start() {
     const int own = pkg::installed_version(hdd0);
     const Plan p = plan(s, own);
     if (own < kGameVersion && !p.blocked.empty() && !s.pkg_key)
-        return ask(L"Can't read the updates", L"The key file needs a PKG_KEY line to open Sony's update pkgs. Add it to ps3_keys.txt in your game files folder, then press Install everything again.", L"OK", L"", nullptr);
+        return ask(L"Can't read the updates", L"The key file needs a PKG_KEY line to open Sony's update pkgs. Press Get the keys or Choose rpcs3.exe on this page (the launcher takes the keys from RPCS3), or add the line to ps3_keys.txt in your game files folder, then press Install everything again.", L"OK", L"", nullptr);
     if (own < kGameVersion && !p.blocked.empty())
         return ask(L"An update is missing", L"The game needs every update from 1.02 to " + pkg::show_version(kGameVersion) + L", and " + p.blocked + L" in your game files folder. Add it, then press Install everything again.", L"OK", L"", nullptr);
     if (s.disc.empty())
@@ -551,7 +736,7 @@ void draw(float x, float y) {
         if (!dir.empty()) button(L"Open", x + kCW - 116, y + 22, 100, 34, [dir] { show_in_explorer(dir); });
     }
     y += 78 + 8;
-    const wstring tip = L"Put everything in this one folder (sub-folders are fine): your Gran Turismo 6 disc, the update pkgs, Sony's PS3UPDAT.PUP, ps3_keys.txt, and any DLC pkgs and .rap licences.";
+    const wstring tip = L"Put everything in this one folder (sub-folders are fine): your Gran Turismo 6 disc, the update pkgs, Sony's PS3UPDAT.PUP, and any DLC pkgs and .rap licences. The keys come from RPCS3: yours if it's on this PC, else its official download on your press (or put your own ps3_keys.txt in the folder).";
     const float th = text_height(tip, kCW, F_SMALL) + 2;
     text(tip, x + 2, y, kCW - 4, th, F_SMALL, C_DIM, DT_LEFT | DT_WORDBREAK);
     y += th + 16;
@@ -576,19 +761,23 @@ void draw(float x, float y) {
                 int st = 1;
                 if (updates_in) d = n ? std::to_wstring(n) + L" found, up to " + pkg::show_version(newest) + L" (already installed)" : L"Already installed";
                 else if (!s->pkg_key && !s->unreadable.empty()) st = 0, d = L"Missing: a PKG_KEY line in ps3_keys.txt, to open them";
-                else if (!n) st = 0, d = L"Missing: the update pkgs, 1.02 to " + pkg::show_version(kGameVersion);
+                else if (!n) st = 0, d = L"Missing: the update pkgs, 1.02 to " + pkg::show_version(kGameVersion) + L". Press Get the updates below";
                 else if (!p.blocked.empty()) st = 0, d = std::to_wstring(n) + L" found. Missing: " + p.blocked;
                 else d = std::to_wstring(n) + L" found, up to " + pkg::show_version(newest);
                 R(st, L"Updates", d);
             }
             R(!s->pup.empty() ? 1 : setup_ok ? -1 : 0, L"Firmware",
-              !s->pup.empty() ? name_of(s->pup) : setup_ok ? L"Not needed: the game program and firmware are already set up" : L"Missing: Sony's PS3UPDAT.PUP, version " + wstring(kFirmwareVersion));
+              !s->pup.empty() ? name_of(s->pup) : setup_ok ? L"Not needed: the game program and firmware are already set up" : L"Missing: Sony's PS3UPDAT.PUP, version " + wstring(kFirmwareVersion) + L". Press Get the firmware below");
             {
                 wstring d;
-                if (s->keys.empty()) d = L"Missing: ps3_keys.txt";
+                const wstring no_rpcs3 = s->rpcs3_none ? L". RPCS3 isn't on this PC: press Get the keys below, or choose your rpcs3.exe, or put ps3_keys.txt in the folder" : L"";
+                if (s->keys.empty()) d = L"Missing: ps3_keys.txt" + no_rpcs3;
                 else if (!s->keys_missing.empty()) {
                     d = L"ps3_keys.txt is missing:";
                     for (size_t i = 0; i < s->keys_missing.size(); i++) d += (i ? L", " : L" ") + pkg::wide(s->keys_missing[i]);
+                    d += no_rpcs3;
+                } else if (!s->keys_taken.empty()) {
+                    d = name_of(s->keys) + L", made from " + s->keys_taken + L", with every key the install needs";
                 } else {
                     d = name_of(s->keys) + L", with every key the install needs";
                 }
@@ -605,6 +794,73 @@ void draw(float x, float y) {
             }
         }
         y += card(x, y, ls) + 18;
+        if (g_dl_state == 1) {
+            const unsigned long long done = g_dl.done, total = g_dl.total;
+            rrect(x, y, kCW, 96, 12, C_CARD);
+            text(g_dl_title, x + 18, y + 12, kCW - 36, 26, F_BODY_B, C_TEXT);
+            rrect(x + 18, y + 48, kCW - 36, 10, 5, C_CTRL);
+            if (total) rrect(x + 18, y + 48, std::max(10.f, (kCW - 36) * (float)done / (float)total), 10, 5, C_ACCENT);
+            text(total ? std::to_wstring(done >> 20) + L" of " + std::to_wstring(total >> 20) + L" MB" : wstring(L"Starting..."), x + 18, y + 64, kCW - 180, 24, F_SMALL, C_MUTED);
+            if (g_dl.cancel) text(L"Stopping...", x + kCW - 130, y + 60, 112, 32, F_SMALL, C_MUTED);
+            else button(L"Cancel", x + kCW - 118, y + 58, 100, 32, [] { g_dl.cancel = true; });
+            y += 96 + 18;
+        } else if (!busy && (s->keys.empty() || !s->keys_missing.empty())) {
+            const bool none = s->rpcs3_none;
+            if (none) button(L"Get the keys", x, y, 200, 36, [] { get_keys_download(); }, true);
+            button(L"Choose rpcs3.exe", x + (none ? 212 : 0), y, 200, 36, [] { pick_rpcs3(); });
+            const float tx = x + (none ? 426 : 214);
+            text(none ? L"Downloads RPCS3 from its official site (36 MB), takes the keys, then deletes it. Nothing is installed."
+                      : L"The launcher takes the keys from your own RPCS3 and writes them to ps3_keys.txt in this folder.",
+                 tx, y - 4, kCW - (tx - x), 44, F_SMALL, C_MUTED, DT_LEFT | DT_WORDBREAK | DT_VCENTER);
+            y += 44 + 14;
+        }
+        if (g_dl_state != 1 && !busy && !updates_in) {
+            const std::vector<int> need = updates_missing(*s, h.own);
+            if (!need.empty()) {
+                unsigned long long bytes = 0;
+                for (const sonyget::Update& u : sonyget::kUpdates)
+                    if (std::find(need.begin(), need.end(), u.version) != need.end()) bytes += u.size;
+                const wstring size = bytes >= (1ull << 30) ? std::to_wstring((bytes * 10 >> 30) / 10) + L"." + std::to_wstring((bytes * 10 >> 30) % 10) + L" GB"
+                                                           : std::to_wstring(bytes >> 20) + L" MB";
+                button(L"Get the updates", x, y, 200, 36, [need] { get_updates_download(need); }, true);
+                text(L"Downloads " + std::to_wstring(need.size()) + (need.size() == 1 ? L" update" : L" updates") + L" (" + size +
+                         L") from Sony's own servers into this folder, and checks each one is the right file.",
+                     x + 214, y - 4, kCW - 214, 44, F_SMALL, C_MUTED, DT_LEFT | DT_WORDBREAK | DT_VCENTER);
+                y += 44 + 14;
+            }
+        }
+        if (g_dl_state != 1 && !busy && s->pup.empty() && !setup_ok) {
+            button(L"Get the firmware", x, y, 200, 36, [] { get_firmware_download(); }, true);
+            text(L"Downloads PS3UPDAT.PUP 4.93 (197 MB) from Sony's own update server into this folder, and checks it's the right file.",
+                 x + 214, y - 4, kCW - 214, 44, F_SMALL, C_MUTED, DT_LEFT | DT_WORDBREAK | DT_VCENTER);
+            y += 44 + 14;
+        }
+        if (g_dl_state == 2 && !g_dl_msg.empty()) {
+            const float rh = text_height(g_dl_msg, kCW - 56, F_BODY) + 2;
+            rrect(x, y, kCW, rh + 24, 12, C_CARD);
+            circle(x + 23, y + 12 + 10, 5, g_dl_ok ? C_GREEN : C_AMBER);
+            text(g_dl_msg, x + 38, y + 12, kCW - 56, rh, F_BODY, C_TEXT, DT_LEFT | DT_WORDBREAK);
+            y += rh + 24 + 16;
+        }
+        // the key list, for players who make ps3_keys.txt themselves: names and uses only, never values
+        button(g_show_keys ? L"Hide the key list" : L"Which keys are needed?", x, y, 220, 32, [] { g_show_keys = !g_show_keys; });
+        y += 32 + 12;
+        if (g_show_keys) {
+            std::vector<Line> ls;
+            for (const KeyInfo& k : kKeyList) {
+                const bool have = s->keys_have.count(k.name) > 0;
+                const bool dlc_only = !strncmp(k.name, "EDAT", 4) || !strncmp(k.name, "RAP", 3);
+                const bool spare = k.optional || (dlc_only && s->dlc.empty() && s->edats.empty());
+                ls.push_back({have ? 1 : spare ? -1 : 0, pkg::wide(k.name),
+                              wstring(k.use) + L" (" + std::to_wstring(k.digits) + L" hex digits)" +
+                                  (have ? L". In your file." : k.optional ? L". Optional." : spare ? L". Only needed for DLC." : L". Missing.")});
+            }
+            y += card(x, y, ls) + 8;
+            const wstring how = L"ps3_keys.txt is a text file in your game files folder with one key per line, written as NAME = hex digits, for example PKG_KEY = followed by 32 hex digits. Lines starting with # are notes. The keys are the same ones PS3 tools and RPCS3 use.";
+            const float hh = text_height(how, kCW, F_SMALL) + 2;
+            text(how, x + 2, y, kCW - 4, hh, F_SMALL, C_DIM, DT_LEFT | DT_WORDBREAK);
+            y += hh + 18;
+        }
     }
 
     // the button, or how it's going

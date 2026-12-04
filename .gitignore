@@ -35,3 +35,14 @@ gt6-launcher.ini
 *.pyc
 __pycache__/
 *.log
+
+# Android app build output and tools
+/android/out/
+/android/tools/
+*.keystore
+*.apk
+*.idsig
+
+# Track Editor maps (made from your own copy of the app)
+/editor/scenery_*.json
+/editor/art/

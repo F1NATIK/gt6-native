@@ -36,6 +36,8 @@ struct Mutex : Obj {
 struct CondWaiter {
     u32 tid;
     bool signaled = false;
+    bool requeued = false;  // the signal queued it on the cond's mutex (lv2's behaviour)
+    MutexWaiter mw{};       // its place there: granted = the mutex is ours
 };
 struct Cond : Obj {
     u32 mutex = 0;
@@ -256,6 +258,7 @@ static s32 cnd_wait(u32 id, u64 timeout, u32 type, u32 mtype) {
     m->count = 0;
     mtx_release(m);
     CondWaiter w{tid};
+    w.mw.tid = tid;
     cv->waiters.push_back(&w);
     bool ok = wait_for(lk, cv->cv, timeout, [&] { return w.signaled; });
     if (!ok) {
@@ -267,7 +270,9 @@ static s32 cnd_wait(u32 id, u64 timeout, u32 type, u32 mtype) {
         static int logged;
         if (logged++ < 20) LOGI("cond %08x: wait timed out (thread %08x, mutex owner %08x)", id, tid, m->owner);
     }
-    mtx_acquire(lk, m, tid, 0);
+    // (signalled: the signal already queued us on the mutex, so wait for it to be handed over; a timeout queues now)
+    if (ok && w.requeued) wait_for(lk, m->cv, 0, [&] { return w.mw.granted; });
+    else mtx_acquire(lk, m, tid, 0);
     m->count = saved;
     return ok ? 0 : (s32)CELL_ETIMEDOUT;
 }
@@ -276,21 +281,37 @@ static s32 cnd_signal(u32 id, u32 type, bool all, u32 to_thread = 0) {
     Cond* cv = get<Cond>(id, type);
     if (!cv) return (s32)CELL_ESRCH;
     if (cv->waiters.empty()) return to_thread ? (s32)CELL_EPERM : 0;
+    // A woken thread goes straight into the mutex's queue, as on lv2: the signaller (usually holding the mutex)
+    // can't take it back before the woken thread has had it. GT6's frame pacing needs this: without it its vblank
+    // thread sometimes re-took the lwmutex first and the main thread waited a whole extra vblank.
+    Mutex* m = get<Mutex>(cv->mutex, type == T_LWCOND ? T_LWMUTEX : T_MUTEX);
+    auto requeue = [&](CondWaiter* w) {
+        w->signaled = true;
+        if (!m) return;
+        w->requeued = true;
+        if (m->owner == 0 && m->waiters.empty()) {
+            m->owner = w->tid;
+            m->count = 1;
+            w->mw.granted = true;
+        } else {
+            m->waiters.push_back(&w->mw);
+        }
+    };
     if (all) {
-        for (CondWaiter* w : cv->waiters) w->signaled = true;
+        for (CondWaiter* w : cv->waiters) requeue(w);
         cv->waiters.clear();
     } else if (to_thread) {
         bool found = false;
         for (auto it = cv->waiters.begin(); it != cv->waiters.end(); ++it)
             if ((*it)->tid == to_thread) {
-                (*it)->signaled = true;
+                requeue(*it);
                 cv->waiters.erase(it);
                 found = true;
                 break;
             }
         if (!found) return (s32)CELL_EPERM;
     } else {
-        cv->waiters.front()->signaled = true;
+        requeue(cv->waiters.front());
         cv->waiters.pop_front();
     }
     cv->cv.notify_all();

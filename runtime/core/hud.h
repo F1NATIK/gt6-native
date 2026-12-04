@@ -37,4 +37,9 @@ const HudImage* hud_frame(int win_w, int win_h, int pic_x, int pic_y, int pic_w,
 // a second, as hud_frame does), and this hands back the last finished picture, copying only what changed. Painting all
 // pieces takes several milliseconds, which inside present made every second frame late. hud_frame stays for callers that
 // need the picture at once (the launcher's preview).
+// The mouse wheel over the game's window (rsx/present_gdi.cpp). While the pieces are being moved (F6) it resizes the one
+// under the mouse.
+void hud_wheel(int delta);
+// True while the pieces are being moved with the mouse (F6): the window shows the pointer then, even with hide_cursor.
+bool hud_editing();
 const HudImage* hud_frame_async(int win_w, int win_h, int pic_x, int pic_y, int pic_w, int pic_h);

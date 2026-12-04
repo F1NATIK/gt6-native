@@ -9,5 +9,6 @@ GT6 Native includes the following code from other projects. Each keeps its own l
 | [volk](https://github.com/zeux/volk) | `runtime/third_party/volk.h`, `volk.c` | MIT |
 | AMD FidelityFX SDK API headers | `runtime/third_party/ffx/` | MIT |
 | [glslang](https://github.com/KhronosGroup/glslang) | `third_party/glslang/` | BSD-3-Clause and others, see `third_party/glslang/LICENSE.txt` |
+| [Michroma](https://github.com/googlefonts/Michroma-font) font, Copyright 2011 The Michroma Project Authors (built into the launcher) | `launcher/fonts/` | SIL Open Font License 1.1, see `launcher/fonts/Michroma-OFL.txt` |
 
 The AMD FidelityFX runtime DLLs (`amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll`) are not in this repository. They come from AMD's FidelityFX SDK under its own licence.
