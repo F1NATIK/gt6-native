@@ -1,0 +1,8 @@
+# Patches applied to the translated code after every translation, in this order (rebuild.ps1 -Retranslate and build_game.ps1).
+# <patch script in tools\> <file in generated\ppu\>   # what it changes
+patch_gen.py           ppu_f012.cpp   # tyre marks
+patch_smoke_gain.py    ppu_f012.cpp   # smoke amount (after patch_gen)
+patch_shadow_far.py    ppu_f022.cpp   # shadow distance
+patch_replay60.py      ppu_f004.cpp   # 60 fps replays
+patch_ai_opponents.py  ppu_f003.cpp   # Opponents
+patch_fuelmap.py       ppu_f014.cpp   # engine / fuel map

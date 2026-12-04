@@ -819,7 +819,13 @@ BoundTexture texture_bind(int unit, u32 want_dim, bool want_shadow) {
         }
         if (zf) {
             si.compareEnable = VK_TRUE;
-            si.compareOp = (VkCompareOp)(zf & 7);  // (same order as GL's and the RSX's)
+            // The RSX compares the texel with the reference (texel GEQUAL r: GT6's light glows, drawn with the depth test
+            // off, are kept where the depth buffer is at or behind the light), Vulkan the reference with the texel: the
+            // same function with its operands swapped. (Taken as it was, every glow behind a wall showed and every one in
+            // plain view was hidden.) The functions are in the same order in both.
+            static const VkCompareOp swapped[8] = {VK_COMPARE_OP_NEVER, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_GREATER_OR_EQUAL,
+                                                   VK_COMPARE_OP_LESS, VK_COMPARE_OP_NOT_EQUAL, VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_ALWAYS};
+            si.compareOp = swapped[zf & 7];
         }
         if (vkCreateSampler(g_dev, &si, nullptr, &smp) != VK_SUCCESS) fatal("Vulkan: cannot create a sampler");
     }

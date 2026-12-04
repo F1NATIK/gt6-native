@@ -77,7 +77,7 @@ const float kMaxCW = 1200;       // widest the page content gets (long rows are 
 float kCW = kW - kSide - kPad * 2;  // page content width
 float kX = kSide + kPad;            // page content's left edge
 const UINT WM_CAPS_READY = WM_APP + 1, WM_BUILD_PROGRESS = WM_APP + 2, WM_BUILD_DONE = WM_APP + 3, WM_UPD_SCANNED = WM_APP + 4, WM_UPD_DONE = WM_APP + 5, WM_SETUP_CHECKED = WM_APP + 6, WM_SETUP_DONE = WM_APP + 7, WM_FIND_DONE = WM_APP + 8,
-           WM_ONECLICK_SCANNED = WM_APP + 9, WM_ONECLICK_DONE = WM_APP + 10;
+           WM_ONECLICK_SCANNED = WM_APP + 9, WM_ONECLICK_DONE = WM_APP + 10, WM_GAMEBUILD_PROGRESS = WM_APP + 11, WM_GAMEBUILD_DONE = WM_APP + 12;
 const UINT_PTR TIMER_GAME = 1, TIMER_CAPTURE = 2, TIMER_UPD = 3, TIMER_CONTROLS = 4;
 
 // ---- colours -----------------------------------------------------------------------------------
@@ -414,7 +414,9 @@ const std::vector<Choice>& choices_of(const Opt& o) {
 void set_defaults(bool keep_paths) {
     if (!keep_paths) {
         for (auto& p : kPaths) g_cfg[p.key] = p.def;
-        g_cfg[L"gt6_exe"] = file_exists(g_dir + L"\\GT6.exe") ? g_dir + L"\\GT6.exe" : L"C:\\GT6 RECOMP\\build\\GT6.exe";
+        // (always this launcher's own folder, built yet or not: falling back to another copy's GT6.exe also took that
+        // copy's settings, and its Play started that copy's game)
+        g_cfg[L"gt6_exe"] = g_dir + L"\\GT6.exe";
         // Game data and the made files sit beside this build's own GT6.exe (a developer copy: its run and work folders),
         // never in another copy's folders: Install everything writes there.
         const wstring exe_dir = folder_of(g_cfg[L"gt6_exe"]), top = folder_of(exe_dir);
@@ -1208,6 +1210,7 @@ wstring board_busy() {
 }
 void controls_close();
 wstring keys_file();  // game_updates.inc
+namespace gamebuild { bool source_here(); extern std::atomic<bool> g_running; void cancel(); }  // game_build.inc
 void start_game() {
     controls_close();  // force feedback needs the wheelbase to itself
     save_now();
@@ -1353,6 +1356,13 @@ void play() {
             return;
         }
         const bool exe_missing = !file_exists(g_cfg[L"gt6_exe"]);
+        if (exe_missing && gamebuild::source_here()) {  // a copy of the source: the game is built from the player's files
+            g_page = P_FILES;
+            g_files_section = 2;
+            update_edits_visible();
+            ask(L"GT6.exe isn't built yet", L"Press Build GT6.exe on this page. It makes the game from your own files, once.", L"OK", L"", nullptr);
+            return;
+        }
         g_page = P_FILES;
         g_files_section = exe_missing ? 1 : 2;
         update_edits_visible();
@@ -1536,6 +1546,7 @@ void browse_path(int idx);
 #include "hud_page.inc"
 #include "dlc_check.inc"
 wstring keys_file();  // game_updates.inc
+namespace gamebuild { bool source_here(); extern std::atomic<bool> g_running; void cancel(); }  // game_build.inc
 // The row under the paths: what the game can use of the player's DLC. Never stops Play: the game runs without DLC.
 void draw_dlc_row(float x, float ry) {
     static DlcStatus st;
@@ -1704,6 +1715,7 @@ void draw_cheats(float x, float y) {
 #include "game_updates.inc"
 #include "file_locations.inc"
 #include "one_click.inc"  // the Install tab: one folder, one button
+#include "game_build.inc"  // Build GT6.exe, on the Install tab when this launcher sits in a copy of the source
 #include "rig_page.inc"
 #include "controls.inc"
 #include "opponents_page.inc"
@@ -2309,6 +2321,13 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ONECLICK_DONE:
         oneclick::done((oneclick::Outcome*)lp);
         return 0;
+    case WM_GAMEBUILD_PROGRESS:
+        if (g_page == P_FILES) InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_GAMEBUILD_DONE:
+        gamebuild::done((gamebuild::Outcome*)lp);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
     case WM_SETUP_DONE:
         setup_done((SetupOutcome*)lp);
         InvalidateRect(h, nullptr, FALSE);
@@ -2341,6 +2360,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_CLOSE:
+        if (gamebuild::g_running) {
+            ask(L"Stop building GT6.exe?", L"The build isn't finished. Closing stops it, and the next Build GT6.exe starts over.", L"Stop and close", L"Keep building", [] { gamebuild::cancel(); DestroyWindow(g_main); });
+            return 0;
+        }
         if (g_upd_busy) {
             ask(L"Stop installing?", L"The install isn't finished. You can carry on later: press Install everything on the Game files page.", L"Stop and close", L"Keep installing", [] { DestroyWindow(g_main); });
             return 0;

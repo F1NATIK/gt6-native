@@ -136,6 +136,7 @@ SetupOutcome setup_run(wstring keys_path, wstring hdd0, wstring hdd0_read, wstri
         return o;
     }
     std::vector<std::pair<const BuildFile*, self::Bytes>> images;
+    std::vector<std::pair<wstring, self::Bytes>> prxs;  // the decrypted modules too: Build GT6.exe translates them (build_game.ps1)
     for (const BuildFile& b : kBuildFiles) {
         if (!b.inside_pup) continue;
         self::Bytes prx, img;
@@ -153,6 +154,9 @@ SetupOutcome setup_run(wstring keys_path, wstring hdd0, wstring hdd0_read, wstri
             return o;
         }
         images.emplace_back(&b, std::move(img));
+        wstring prx_name = b.name;
+        prx_name.replace(prx_name.size() - 4, 4, L".prx");
+        prxs.emplace_back(prx_name, std::move(prx));
     }
     if (!missing.empty()) {
         o.error = missing_keys_text(missing);
@@ -166,6 +170,11 @@ SetupOutcome setup_run(wstring keys_path, wstring hdd0, wstring hdd0_read, wstri
     }
     for (auto& i : images)
         if (!write_verified(out_dir, i.first->name, i.second)) {
+            o.error = L"Couldn't write to " + out_dir + L".";
+            return o;
+        }
+    for (auto& p : prxs)
+        if (!write_verified(out_dir, p.first.c_str(), p.second)) {
             o.error = L"Couldn't write to " + out_dir + L".";
             return o;
         }

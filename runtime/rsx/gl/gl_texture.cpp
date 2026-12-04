@@ -842,7 +842,12 @@ GLuint texture_bind(int unit, bool vertex_texture, int* dim_out, bool* shadow_ou
         if (zf) {
             static const bool no_shadow = getenv("GT6_NO_SHADOWMAP") != nullptr;  // debug: every compare passes
             glSamplerParameteri(smp, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-            glSamplerParameteri(smp, GL_TEXTURE_COMPARE_FUNC, no_shadow ? GL_ALWAYS : GL_NEVER + (zf & 7));
+            // The RSX compares the texel with the reference (texel GEQUAL r: GT6's light glows, drawn with the depth test
+            // off, are kept where the depth buffer is at or behind the light), OpenGL the reference with the texel: the
+            // same function with its operands swapped. (Taken as it was, every glow behind a wall showed and every one in
+            // plain view was hidden.) The functions are in the same order in both.
+            static const GLenum swapped[8] = {GL_NEVER, GL_GREATER, GL_EQUAL, GL_GEQUAL, GL_LESS, GL_NOTEQUAL, GL_LEQUAL, GL_ALWAYS};
+            glSamplerParameteri(smp, GL_TEXTURE_COMPARE_FUNC, no_shadow ? GL_ALWAYS : swapped[zf & 7]);
         }
     }
     if (g_bound_sampler[unit] != smp) {

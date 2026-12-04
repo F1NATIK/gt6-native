@@ -6,6 +6,8 @@
 // the names in ps3_keys.txt.
 // Included by gt6_launcher.cpp after file_locations.inc.
 
+namespace gamebuild { float draw(float x, float y); }  // game_build.inc: the Build GT6.exe section
+
 namespace oneclick {
 
 // ---- what the folder holds ---------------------------------------------------------------------------------------
@@ -683,6 +685,9 @@ void draw(float x, float y) {
             y += rh + 24 + 16;
         }
     }
+
+    // GT6.exe, when this launcher sits in a copy of the source (game_build.inc)
+    if (!busy) y = gamebuild::draw(x, y);
 
     // the steps
     draw_section(L"What Install everything does", x, y);
