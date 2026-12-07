@@ -1,10 +1,14 @@
-// The launcher's HUD page, with three sub-tabs. Displays: the option table's HUD rows. HUD layout: the race picture with a
+// The launcher's HUD page, with sub-tabs (Phone: the phone dashboard, at the end of this file). Displays: the option table's HUD rows. HUD layout: the race picture with a
 // box for each of the game's overlay pieces (runtime/core/hud.cpp), dragged to set hud_<piece>_x/_y, and tick lists to turn
 // them on and to hide the game's own pieces. Radar: every hud_radar_* key the game reads, with a preview.
 // The boxes' default places and sizes are hud.cpp's, in units of a 1280x720 picture.
+wstring editor_dir();  // (gt6_launcher.cpp: the Phone tab's preview uses the Track Editor's small web server)
+wstring server_dir();
+int server_port();
+
 namespace hudp {
 
-int g_tab;           // 0 Displays, 1 HUD layout, 2 Radar
+int g_tab;           // 0 Displays, 1 HUD layout, 2 Radar, 3 Second display, 4 Phone
 int g_sel = 2;       // the picked piece (HudPiece order)
 gp::Bitmap* g_stage;  // a race picture with no HUD on it
 const COLORREF C_TEAL = rgb(52, 198, 180), C_TEAL_D = rgb(27, 72, 70), C_GOLD = rgb(242, 179, 61);
@@ -1070,13 +1074,83 @@ float draw(float x, float y) {
 }
 }  // namespace two
 
+// ---- Phone tab: the phone dashboard's settings and QR code, and the phone screen's layout editor ---------------------
+// The editor (launcher/phone_studio.inc) is a page from the launcher's small web server (editor_host.inc, this PC only)
+// in a WebView2 view of its own: the phone's real page with sample data in a phone-shaped frame, and a panel to tick
+// gauges on and off, manage pages and pick the background. It edits phone-layout.json next to GT6.exe, the file the
+// game's phone server reads, so a phone with the dashboard open picks a change up within seconds.
+namespace phone {
+bool g_failed, g_reload;        // WebView2 or the server isn't there; load the page again
+float g_vx, g_vy, g_vw, g_vh;   // the editor's place this paint, in layout units (g_vw 0: not on screen)
+std::mutex g_file_mtx;
+wstring g_file;
+const wchar_t* const kUrl = L"http://127.0.0.1:8088/phone/studio";
+void view_failed() {
+    g_failed = true;
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+bool host() {
+    static bool set;
+    if (!set) {
+        set = true;
+        edhost::g_phone_layout = [] {
+            std::lock_guard<std::mutex> lk(g_file_mtx);
+            return g_file;
+        };
+    }
+    return edhost::start(editor_dir(), server_dir(), server_port());
+}
+// After each paint: puts the editor where the tab left room for it, or hides it.
+void place() {
+    {
+        std::lock_guard<std::mutex> lk(g_file_mtx);
+        g_file = folder_of(g_cfg[L"gt6_exe"]) + L"\\phone-layout.json";
+    }
+    const bool want = g_page == P_HUD && g_tab == 4 && g_vw > 0 && !g_confirm.open && !g_dd.open && !g_failed;
+    const RECT r = {(LONG)(g_ox + g_vx * g_s), (LONG)(g_oy + g_vy * g_s), (LONG)(g_ox + (g_vx + g_vw) * g_s), (LONG)(g_oy + (g_vy + g_vh) * g_s)};
+    if (want) {
+        const bool had = wv::g_phone.ctl != nullptr;
+        if (!host() || !wv::open(wv::g_phone, g_main, r, kUrl, view_failed)) {
+            g_failed = true;
+            InvalidateRect(g_main, nullptr, FALSE);
+        } else if (had && g_reload) {
+            wv::reload(wv::g_phone);
+        }
+        g_reload = false;
+        wv::move(wv::g_phone, r);
+    }
+    wv::show(wv::g_phone, want);
+}
+void open_in_browser() {
+    if (host()) ShellExecuteW(g_main, L"open", kUrl, nullptr, nullptr, SW_SHOWNORMAL);
+}
+float draw(float x, float y) {
+    y = draw_options(P_HUD_PHONE, x, y);
+    y += 12;
+    draw_section(L"Phone screen layout", x, y);
+    button(L"Open in browser", x + kCW - 150, y - 8, 150, 30, [] { open_in_browser(); });
+    y += 30;
+    const float h = std::clamp(kH - 70, 420.f, 780.f);  // (scrolled down, the whole editor fits the window)
+    if (g_failed) {
+        rrect(x, y, kCW, 120, 10, C_CARD);
+        text(L"The layout editor needs Microsoft Edge WebView2, which comes with Windows 10 and 11. Open in browser shows the same editor.",
+             x + 16, y, kCW - 32, 120, F_BODY, C_MUTED, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+        return y + 120;
+    }
+    rrect(x, y, kCW, h, 10, C_BG);
+    g_vx = x, g_vy = y, g_vw = kCW, g_vh = h;
+    return y + h;
+}
+}  // namespace phone
+
 // ---- the page -----------------------------------------------------------------------------------------------------
 void draw(float x, float y) {
+    phone::g_vw = 0;
     y = draw_page_title(P_HUD, x, y);
-    static const wchar_t* const names[4] = {L"Displays", L"HUD layout", L"Radar", L"Second display"};
-    const float sw = 600, sh = 34, bw = sw / 4;
+    static const wchar_t* const names[5] = {L"Displays", L"HUD layout", L"Radar", L"Second display", L"Phone"};
+    const float sw = 720, sh = 34, bw = sw / 5;
     rrect(x, y, sw, sh, 8, C_CTRL);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         const float bx = x + bw * i;
         const bool cur = g_tab == i;
         if (cur) rrect(bx + 2, y + 2, bw - 4, sh - 4, 6, C_ACCENT);
@@ -1085,6 +1159,7 @@ void draw(float x, float y) {
         if (!cur)
             hit(bx, y, bw, sh, [i] {
                 g_tab = i;
+                if (i == 4) phone::g_reload = true;  // (it may have been changed on the phone meanwhile)
                 g_scroll[P_HUD] = 0;
                 g_dd.open = false;
                 InvalidateRect(g_main, nullptr, FALSE);
@@ -1092,7 +1167,9 @@ void draw(float x, float y) {
     }
     y += sh + 18;
     float end;
-    if (g_tab == 0 || !has_cap("hud_radar_show")) {
+    if (g_tab == 4) {
+        end = phone::draw(x, y);
+    } else if (g_tab == 0 || !has_cap("hud_radar_show")) {
         if (g_tab != 0) {
             text(L"This GT6.exe has no race HUD overlay. Update the game build to use these tabs.", x, y, kCW, 34, F_BODY, C_MUTED);
             y += 44;

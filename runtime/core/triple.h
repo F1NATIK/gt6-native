@@ -40,6 +40,12 @@ struct TripleGeometry {
     float c_tx, c_ty, s_xl, s_xr, s_ty;
 };
 void triple_geometry(TripleGeometry* g);
+// The same for a race TV camera of vertical field of view cam_fov (radians): the centre shows the camera's own view,
+// the eye's distance follows from it and the sides face that eye. cam_fov <= 0: the rig's (triple_geometry).
+void triple_geometry_for(TripleGeometry* g, float cam_fov);
+// A race TV camera of vertical view cam_fov: the view to tell the game, and the 8 numbers its draws get.
+float triple_tv_game_fov(float cam_fov);
+void triple_tv_view_consts(float cam_fov, float out[8]);
 // The race camera's vertical field of view to give the game (radians), whatever its own.
 float triple_game_fov();
 // The 8 numbers each draw of the race's 3D view gets (rsx/gl/gl_vp.cpp, the triple screens' GLSL), for a game view of

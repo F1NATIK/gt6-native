@@ -1,5 +1,7 @@
 // Vulkan device, memory, command submission, render passes and the window's swapchain.
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -9,6 +11,8 @@
 #include <dxgi1_6.h>
 
 HWND rsx_window();
+
+int autopad_live_shot();  // hle/cellPad.cpp (GT6_AUTOPAD_LIVE, measuring only)
 
 namespace vkr {
 
@@ -696,6 +700,7 @@ static bool make_swapchain() {
     ci.imageExtent = ext;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (getenv("GT6_TRIPLE_SHOT") && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;  // (swap_shot_*)
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -823,6 +828,96 @@ void swap_present(const SwapFrame& f) {
         if (logged++ < 5) LOGW("Vulkan: present failed: %d", (int)r);
         g_swap_stale = true;
     }
+}
+
+// ---- GT6_TRIPLE_SHOT=<s>,<s>,... (measuring only): the whole window's picture as it is presented, at those seconds
+// after the first present, into the run directory as triple_shot_<s>.bmp (the frame waits for the GPU: a hitch)
+static std::vector<int> g_shot_at;
+static size_t g_shot_next;
+static u64 g_shot_t0;
+static int g_shot_s = -1;
+static VkBuffer g_shot_buf;
+static VkDeviceMemory g_shot_mem;
+static VkDeviceSize g_shot_size;
+static u32 g_shot_w, g_shot_h;
+// GT6_AUTOPAD_LIVE's "shot" (hle/cellPad.cpp, measuring only): the next presented frame, as triple_shot_<100000 + n>.bmp
+static int g_live_n;
+bool swap_shot_due() {
+    static const char* e = getenv("GT6_TRIPLE_SHOT");
+    if (!e) return false;
+    if (!g_live_n) g_live_n = autopad_live_shot();
+    if (g_live_n) return true;
+    if (!g_shot_t0) {
+        g_shot_t0 = host_time_us();
+        for (const char* p = e; *p;) {
+            g_shot_at.push_back(atoi(p));
+            while (*p && *p != ',') p++;
+            if (*p) p++;
+        }
+        std::sort(g_shot_at.begin(), g_shot_at.end());
+    }
+    return g_shot_next < g_shot_at.size() && host_time_us() - g_shot_t0 >= (u64)g_shot_at[g_shot_next] * 1000000ull;
+}
+// Recorded into the frame's command buffer while the window image is in TRANSFER_SRC_OPTIMAL.
+void swap_shot_record(VkCommandBuffer c, const SwapFrame& f) {
+    const VkDeviceSize need = (VkDeviceSize)f.w * f.h * 4;
+    if (need > g_shot_size) {
+        if (g_shot_buf) vkDestroyBuffer(g_dev, g_shot_buf, nullptr), vkFreeMemory(g_dev, g_shot_mem, nullptr);
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = need;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        CHECK(vkCreateBuffer(g_dev, &bi, nullptr, &g_shot_buf));
+        VkMemoryRequirements mr;
+        vkGetBufferMemoryRequirements(g_dev, g_shot_buf, &mr);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, kind_flags(VMEM_READBACK));
+        if (ai.memoryTypeIndex == ~0u) ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, kind_flags(VMEM_UPLOAD));
+        CHECK(vkAllocateMemory(g_dev, &ai, nullptr, &g_shot_mem));
+        CHECK(vkBindBufferMemory(g_dev, g_shot_buf, g_shot_mem, 0));
+        g_shot_size = need;
+    }
+    VkBufferImageCopy r{};
+    r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.imageExtent = {f.w, f.h, 1};
+    vkCmdCopyImageToBuffer(c, f.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_shot_buf, 1, &r);
+    g_shot_w = f.w;
+    g_shot_h = f.h;
+    if (g_live_n) g_shot_s = 100000 + g_live_n, g_live_n = 0;
+    else g_shot_s = g_shot_at[g_shot_next++];
+}
+// After the frame was presented: wait for it and write the file.
+void swap_shot_write() {
+    if (g_shot_s < 0) return;
+    const int s = g_shot_s;
+    g_shot_s = -1;
+    vkDeviceWaitIdle(g_dev);
+    u8* p = nullptr;
+    if (vkMapMemory(g_dev, g_shot_mem, 0, VK_WHOLE_SIZE, 0, (void**)&p) != VK_SUCCESS) return;
+    VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    mr.memory = g_shot_mem;
+    mr.size = VK_WHOLE_SIZE;
+    vkInvalidateMappedMemoryRanges(g_dev, 1, &mr);
+    char name[64];
+    snprintf(name, sizeof(name), "triple_shot_%d.bmp", s);
+    if (FILE* fp = fopen(name, "wb")) {
+        const u32 bytes = g_shot_w * g_shot_h * 4;
+        u8 h[54] = {'B', 'M'};
+        auto put = [&](int at, u32 v) { memcpy(h + at, &v, 4); };
+        put(2, 54 + bytes);
+        put(10, 54);
+        put(14, 40);
+        put(18, g_shot_w);
+        put(22, (u32)-(s32)g_shot_h);  // (top-down rows)
+        h[26] = 1;
+        h[28] = 32;
+        put(34, bytes);
+        fwrite(h, 1, 54, fp);
+        fwrite(p, 1, bytes, fp);  // (B8G8R8A8, as a 32-bit BMP stores it)
+        fclose(fp);
+        LOGI("triple shot: %s (%ux%u)", name, g_shot_w, g_shot_h);
+    }
+    vkUnmapMemory(g_dev, g_shot_mem);
 }
 
 // ---- start up -----------------------------------------------------------------------------------------

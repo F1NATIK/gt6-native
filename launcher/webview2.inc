@@ -44,59 +44,67 @@ struct IController : IUnknown {
 constexpr GUID kEnvDone = {0x4E8A3389, 0xC9D8, 0x4BD2, {0xB6, 0xB5, 0x12, 0x4F, 0xEE, 0x6C, 0xC1, 0x4D}};
 constexpr GUID kCtlDone = {0x6C4819F3, 0xC9B7, 0x4260, {0x81, 0x27, 0xC9, 0xF5, 0xBD, 0xE7, 0xF6, 0x8C}};
 
-HWND g_parent = nullptr;
-IController* g_ctl = nullptr;
-bool g_busy = false, g_shown = false;
-RECT g_rect{};
-std::wstring g_url;
-void (*g_failed)() = nullptr;
-
-void fail() {
-    g_busy = false;
-    if (g_failed) g_failed();
-}
-
-// Completion handlers. Both live for the whole run, so reference counts don't matter.
+// One view in the launcher's window. The launcher has two: the Track Editor and the HUD page's Phone tab, each kept
+// alive while the launcher runs, so switching pages never reloads either one (an unsaved course stays put).
+struct View;
 struct Done : IUnknown {
     const GUID* iid;
-    explicit Done(const GUID* i) : iid(i) {}
+    View* view;
+    Done(const GUID* i, View* v) : iid(i), view(v) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** out) override {
         if (r == IID_IUnknown || r == *iid) { *out = this; return S_OK; }
         *out = nullptr;
         return E_NOINTERFACE;
     }
+    // Both handlers live as long as their view, which lives for the whole run, so reference counts don't matter.
     ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
     virtual HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, IUnknown* result) = 0;
 };
 struct CtlDone : Done {
-    CtlDone() : Done(&kCtlDone) {}
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, IUnknown* result) override {
-        if (FAILED(hr) || !result) { fail(); return S_OK; }
-        IController* c = static_cast<IController*>(result);
-        c->AddRef();
-        IView* v = nullptr;
-        if (FAILED(c->get_CoreWebView2(&v)) || !v) { c->Release(); fail(); return S_OK; }
-        g_ctl = c;
-        g_busy = false;
-        c->put_Bounds(g_rect);
-        c->put_IsVisible(g_shown);
-        v->Navigate(g_url.c_str());
-        v->Release();
-        if (g_shown) c->MoveFocus(0);
-        return S_OK;
-    }
+    explicit CtlDone(View* v) : Done(&kCtlDone, v) {}
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, IUnknown* result) override;
 };
-CtlDone g_ctl_done;
 struct EnvDone : Done {
-    EnvDone() : Done(&kEnvDone) {}
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, IUnknown* result) override {
-        if (FAILED(hr) || !result) { fail(); return S_OK; }
-        if (FAILED(static_cast<IEnv*>(result)->CreateCoreWebView2Controller(g_parent, &g_ctl_done))) fail();
-        return S_OK;
+    explicit EnvDone(View* v) : Done(&kEnvDone, v) {}
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, IUnknown* result) override;
+};
+struct View {
+    HWND parent = nullptr;
+    IController* ctl = nullptr;
+    bool busy = false, shown = false;
+    RECT rect{};
+    std::wstring url;
+    void (*failed)() = nullptr;
+    CtlDone ctl_done{this};
+    EnvDone env_done{this};
+    void fail() {
+        busy = false;
+        if (failed) failed();
     }
 };
-EnvDone g_env_done;
+HRESULT STDMETHODCALLTYPE CtlDone::Invoke(HRESULT hr, IUnknown* result) {
+    View& w = *view;
+    if (FAILED(hr) || !result) { w.fail(); return S_OK; }
+    IController* c = static_cast<IController*>(result);
+    c->AddRef();
+    IView* v = nullptr;
+    if (FAILED(c->get_CoreWebView2(&v)) || !v) { c->Release(); w.fail(); return S_OK; }
+    w.ctl = c;
+    w.busy = false;
+    c->put_Bounds(w.rect);
+    c->put_IsVisible(w.shown);
+    v->Navigate(w.url.c_str());
+    v->Release();
+    if (w.shown) c->MoveFocus(0);
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE EnvDone::Invoke(HRESULT hr, IUnknown* result) {
+    if (FAILED(hr) || !result) { view->fail(); return S_OK; }
+    if (FAILED(static_cast<IEnv*>(result)->CreateCoreWebView2Controller(view->parent, &view->ctl_done))) view->fail();
+    return S_OK;
+}
+View g_editor, g_phone;
 
 // The runtime's DLL, from the place Windows records it (machine-wide first, then this user's).
 std::wstring runtime_dll() {
@@ -114,14 +122,23 @@ std::wstring runtime_dll() {
     return L"";
 }
 
-// Starts the view. False means it can't: use the browser. `failed` is called if it goes wrong later.
-bool open(HWND parent, const RECT& r, const std::wstring& url, void (*failed)()) {
-    g_parent = parent;
-    g_rect = r;
-    g_url = url;
-    g_failed = failed;
-    g_shown = true;
-    if (g_ctl || g_busy) return true;
+// Starts the view, or shows `url` in it if it's already there. False means it can't: use the browser. `failed` is
+// called if it goes wrong later.
+bool open(View& w, HWND parent, const RECT& r, const std::wstring& url, void (*failed)()) {
+    w.parent = parent;
+    w.failed = failed;
+    w.shown = true;
+    if (w.ctl) {
+        if (url != w.url) {
+            IView* v = nullptr;
+            if (SUCCEEDED(w.ctl->get_CoreWebView2(&v)) && v) { v->Navigate(url.c_str()); v->Release(); }
+        }
+        w.url = url;
+        return true;
+    }
+    w.rect = r;
+    w.url = url;
+    if (w.busy) return true;
     const std::wstring dll = runtime_dll();
     if (dll.empty()) return false;
     HMODULE m = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -133,31 +150,44 @@ bool open(HWND parent, const RECT& r, const std::wstring& url, void (*failed)())
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", data, MAX_PATH);
     if (!n || n >= MAX_PATH) return false;
     const std::wstring dir = std::wstring(data) + L"\\GT6 Launcher\\WebView2";
-    g_busy = true;
-    if (FAILED(create(true, 0, dir.c_str(), nullptr, &g_env_done))) { g_busy = false; return false; }
+    w.busy = true;
+    if (FAILED(create(true, 0, dir.c_str(), nullptr, &w.env_done))) { w.busy = false; return false; }
     return true;
 }
 // The view's place in the window, in device pixels (the launcher calls it on every paint; it only moves on a change).
-void move(const RECT& r) {
-    if (EqualRect(&r, &g_rect)) return;
-    g_rect = r;
-    if (g_ctl) g_ctl->put_Bounds(r);
+void move(View& w, const RECT& r) {
+    if (EqualRect(&r, &w.rect)) return;
+    w.rect = r;
+    if (w.ctl) w.ctl->put_Bounds(r);
 }
-void show(bool on) {
-    if (on == g_shown) return;
-    g_shown = on;
-    if (g_ctl) {
-        g_ctl->put_IsVisible(on);
-        if (on) g_ctl->MoveFocus(0);
+void show(View& w, bool on) {
+    if (on == w.shown) return;
+    w.shown = on;
+    if (w.ctl) {
+        w.ctl->put_IsVisible(on);
+        if (on) w.ctl->MoveFocus(0);
     }
 }
+// Loads the page again (the Phone tab after its layout file changed elsewhere).
+void reload(View& w) {
+    IView* v = nullptr;
+    if (w.ctl && SUCCEEDED(w.ctl->get_CoreWebView2(&v)) && v) { v->Navigate(w.url.c_str()); v->Release(); }
+}
+void close(View& w) {
+    if (w.ctl) {
+        w.ctl->Close();
+        w.ctl->Release();
+        w.ctl = nullptr;
+    }
+    w.failed = nullptr;
+}
+// The Track Editor's view, as before.
+bool open(HWND parent, const RECT& r, const std::wstring& url, void (*failed)()) { return open(g_editor, parent, r, url, failed); }
+void move(const RECT& r) { move(g_editor, r); }
+void show(bool on) { show(g_editor, on); }
 void close() {
-    if (g_ctl) {
-        g_ctl->Close();
-        g_ctl->Release();
-        g_ctl = nullptr;
-    }
-    g_failed = nullptr;
+    close(g_editor);
+    close(g_phone);
 }
 
 }  // namespace wv

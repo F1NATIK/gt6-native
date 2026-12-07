@@ -23,6 +23,7 @@ bool live_menu_open() { return false; }
 bool live_settings_save(const char*, const std::string&) { return false; }
 bool phone_on() { return false; }  // (the phone dashboard isn't part of the preview)
 void phone_publish(const PhoneTele&) {}
+bool rewind_note(char*, int) { return false; }  // (the race rewind lives in the game: no rewind line in the preview)
 #if HUD_FUELMAP  // (the engine / fuel map lives in the game: map 1, no MFD page in the preview)
 int gt6_fuelmap_get() { return 1; }
 void gt6_fuelmap_step(int) {}

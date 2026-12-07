@@ -429,14 +429,16 @@ static void res_glare_snapshot(const Surface* s, u32 w, u32 h) {
 static const char* const kSideFs =
     "#version 450\n"
     "layout(set = 1, binding = 13) uniform sampler2D t;\n"
-    "layout(push_constant) uniform P { vec4 p; };\n"  // first column of the side views in the frame
+    "layout(push_constant) uniform P { vec4 p; };\n"  // first column of the side views in the frame; p.y 1: GT6_TRIPLE_CENTRE_RAW
     "layout(location = 0) out vec4 o;\n"
     "void main() {\n"
-    "  vec4 c = texelFetch(t, ivec2(gl_FragCoord.xy) + ivec2(int(p.x), 0), 0);\n"
+    "  int off = p.y > 0.5 && gl_FragCoord.x < p.x ? 0 : int(p.x);\n"  // (measuring: the left screen gets the centre view)
+    "  vec4 c = texelFetch(t, ivec2(gl_FragCoord.xy) + ivec2(off, 0), 0);\n"
     "  float a = floor(c.a * 255.0 + 0.5) / 256.0;\n"
     "  float d = (((2956.0017 * a + 6168.892) * a + 416.988) * a) + 1.0;\n"
     "  float n = (7432.796 * a + 2066.259) * a + 25.618;\n"
-    "  o = vec4(clamp(c.rgb * (n / d), 0.0, 1.0), 1.0);\n"
+    "  float k = p.y > 1.5 && gl_FragCoord.x < p.x ? 0.25 : 1.0;\n"  // (measuring, GT6_TRIPLE_CENTRE_RAW=2: a quarter, to see above white)
+    "  o = vec4(clamp(c.rgb * (n / d) * k, 0.0, 1.0), 1.0);\n"
     "}\n";
 static Image* g_side_pic;
 static u64 g_side_flip;
@@ -468,7 +470,11 @@ static void triple_side_snapshot(const Surface* s) {
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.pImageInfo = &ii;
     vkCmdPushDescriptorSetKHR(c, VK_PIPELINE_BIND_POINT_GRAPHICS, g_layout, 1, 1, &w);
-    const float pc[4] = {(float)W, 0, 0, 0};
+    // GT6_TRIPLE_CENTRE_RAW=1 (measuring only): the left screen gets the centre view through the same tone map as the
+    // sides, so the centre screen beside it shows what the SPUs add
+    // (=2: at a quarter of its brightness, so what the tone map clips above white can be read back)
+    static const float centre_raw = getenv("GT6_TRIPLE_CENTRE_RAW") ? (float)atoi(getenv("GT6_TRIPLE_CENTRE_RAW")) : 0.0f;
+    const float pc[4] = {(float)W, centre_raw, 0, 0};
     vkCmdPushConstants(c, g_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc);
     vkCmdDraw(c, 3, 1, 0, 0);
     end_rendering();
@@ -2546,6 +2552,9 @@ static void present_frame(u32 id) {
         VkImageBlit2 r{VK_STRUCTURE_TYPE_IMAGE_BLIT_2};
         r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         r.srcOffsets[1] = {(s32)std::min(tex_w, tex->w), (s32)std::min(tex_h, tex->h), 1};
+        // true triple: the picture ends inside a wider texture, and the smooth filter's last column would blend in the
+        // texel past it (a 1-pixel line at the right join, 5 Dec shots): stop one texel short, a 0.04% stretch
+        if (triple_true() && tex_w < tex->w && tex_w > 2) r.srcOffsets[1].x -= 1;
         r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         r.dstOffsets[0] = {dx, dy, 0};
         r.dstOffsets[1] = {dx + dw, dy + dh, 1};
@@ -2612,8 +2621,17 @@ static void present_frame(u32 id) {
             last_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             last_access = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
         }
+        if (swap_shot_due() && f.format == VK_FORMAT_B8G8R8A8_UNORM) {  // (GT6_TRIPLE_SHOT, measuring only)
+            c = cmd();
+            swap_barrier(c, f.image, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_access, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            swap_shot_record(c, f);
+            last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            last_stage = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            last_access = 0;
+        }
         swap_barrier(c, f.image, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_access, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);
         swap_present(f);
+        swap_shot_write();
     } else {
         submit();
     }

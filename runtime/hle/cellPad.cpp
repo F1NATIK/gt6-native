@@ -1,6 +1,8 @@
 // sys_io: game pads (XInput controller 0 -> PS3 pad 0, keyboard fallback), keyboard and mouse (none).
 #include <windows.h>
 
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -10,6 +12,7 @@
 #include "core/hle.h"
 #include "core/hud.h"
 #include "core/live_settings.h"
+#include "core/rewind.h"
 #include "rsx/rsx.h"
 
 bool osk_blocks_pad(bool any_button_down);  // cellOskDialog.cpp
@@ -52,7 +55,80 @@ bool key(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 // 150 ms (or the given seconds, optionally repeated count times every n seconds) at each time
 // (seconds after the first pad read, or with GT6_AUTOPAD_FROM=menu after the first menu text).
 // Names: start select cross circle square triangle up down left right l1 r1 l2 r2.
+// Testing aid: GT6_AUTOPAD_LIVE=<file>: lines added to the file while the game runs act at once: a button name
+// (as GT6_AUTOPAD's, optionally "name:seconds" to hold it) or "shot" (the next frame as triple_shot_<100000+n>.bmp, with
+// GT6_TRIPLE_SHOT set). Lets a measuring script walk menus step by step without the keyboard.
+static std::atomic<int> g_live_shots;
+static int g_live_shot_n;
+int live_shot_take() {  // a shot asked for: its number, else 0 (autopad_live_shot, below the namespace)
+    if (g_live_shots.load(std::memory_order_relaxed) <= 0) return 0;
+    g_live_shots.fetch_sub(1);
+    return ++g_live_shot_n;
+}
+static void autopad_live(Pad& p, const char* file) {
+    struct Held {
+        u64 until;
+        bool d2;
+        u16 bit;
+    };
+    static std::vector<Held> held;
+    static long offset;
+    static u64 next_poll;
+    static std::string partial;
+    const u64 now = host_time_us();
+    if (now >= next_poll) {
+        next_poll = now + 200000;
+        if (FILE* f = fopen(file, "rb")) {
+            fseek(f, 0, SEEK_END);
+            const long end = ftell(f);
+            if (end < offset) offset = 0;  // (rewritten)
+            if (end > offset) {
+                std::string s(end - offset, '\0');
+                fseek(f, offset, SEEK_SET);
+                s.resize(fread(&s[0], 1, s.size(), f));
+                offset += (long)s.size();
+                partial += s;
+                size_t nl;
+                while ((nl = partial.find('\n')) != std::string::npos) {
+                    std::string line = partial.substr(0, nl);
+                    partial.erase(0, nl + 1);
+                    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                    if (line.empty()) continue;
+                    if (line == "shot") {
+                        g_live_shots.fetch_add(1);
+                        LOGI("autopad live: shot");
+                        continue;
+                    }
+                    double hold = 0.15;
+                    size_t c = line.find(':');
+                    if (c != std::string::npos) hold = atof(line.c_str() + c + 1), line.resize(c);
+                    static const struct { const char* n; bool d2; u16 bit; } map[] = {
+                        {"start", false, 0x08}, {"select", false, 0x01}, {"up", false, 0x10}, {"down", false, 0x40},
+                        {"left", false, 0x80}, {"right", false, 0x20}, {"cross", true, 0x40}, {"circle", true, 0x20},
+                        {"square", true, 0x80}, {"triangle", true, 0x10}, {"l1", true, 0x04}, {"r1", true, 0x08},
+                        {"l2", true, 0x01}, {"r2", true, 0x02}};
+                    bool found = false;
+                    for (auto& m : map)
+                        if (line == m.n) held.push_back({now + (u64)(hold * 1e6), m.d2, m.bit}), found = true;
+                    LOGI("autopad live: %s %.2f s%s", line.c_str(), hold, found ? "" : " (unknown)");
+                }
+            }
+            fclose(f);
+        }
+    }
+    for (size_t i = 0; i < held.size();) {
+        if (now >= held[i].until) {
+            held.erase(held.begin() + i);
+            continue;
+        }
+        (held[i].d2 ? p.d2 : p.d1) |= held[i].bit;
+        i++;
+    }
+}
+
 void autopad(Pad& p) {
+    static const char* live = getenv("GT6_AUTOPAD_LIVE");
+    if (live) autopad_live(p, live);
     struct Press {
         double t;
         bool d2;
@@ -169,6 +245,7 @@ Pad read_pad() {
     }
     freelook_pad(p.rx, p.ry);
     hud_pad(p.d1);
+    rewind_pad(p.d1, p.d2);  // (L1 / R1 in a race's pause: core/rewind.cpp)
     // Pressure, in libpad's order after the sticks: right left up down, triangle circle cross square, L1 R1 L2 R2
     // (button[8..19]). L1/R1 come before L2/R2 here, the other way round from digital2's bits.
     p.press[0] = p.d1 & 0x20 ? 255 : 0;  // right
@@ -196,6 +273,8 @@ Pad read_pad() {
 }
 
 }  // namespace
+
+int autopad_live_shot() { return live_shot_take(); }  // (rsx/vk/vk_core.cpp)
 
 // The controller's XInput buttons and left stick as they are, for the on-screen keyboard (cellOskDialog.cpp).
 u32 pad_raw_state(short* lx, short* ly) {

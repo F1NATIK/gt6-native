@@ -84,6 +84,9 @@ struct Settings {
     int hud_style = 0;  // 0 the GT4 port's boxes (a more modern finish), 1 like GT6's own HUD (outlined bold upright text, light shading)
     int hud_scale = 0;
     std::string mfd_up, mfd_down, mfd_left, mfd_right;  // wheel buttons, "vid:pid:button" (hex, hex, from 1)
+    bool rewind = true;        // race rewind: pause, L1 / R key back a second at a time, unpause (core/rewind.cpp)
+    int rewind_seconds = 10;   // how far back it can go
+    bool login_bonus = true;  // online GT6's consecutive-day prize bonus, played offline (see core/cheats.cpp)
     bool cheat_any_first_car = false;  // a new save can buy any car first, not only the Honda FIT (see core/cheats.cpp)
     int button_style = 0;   // which controller the button prompts show: ButtonStyle (see core/btnicons.cpp)
     int button_layout = 0;  // labels on 8BitDo and GuliKit pads: ButtonLayout; other pads ignore it

@@ -171,6 +171,9 @@ bool display_is_hdr();      // whether Windows has that display in HDR
 extern bool g_hdr_setup;    // the setup screens are running: no HDR metadata, and no shaders added to the game's disk cache
 bool swap_acquire(SwapFrame* f);  // false: no window image right now (minimized, monitor off)
 void swap_present(const SwapFrame& f);
+bool swap_shot_due();  // GT6_TRIPLE_SHOT (vk_core.cpp), measuring only
+void swap_shot_record(VkCommandBuffer c, const SwapFrame& f);
+void swap_shot_write();
 
 // ---- shaders and pipelines (vk_shaders.cpp) ----------------------------------------------------------
 struct PipelineKey {

@@ -19,6 +19,7 @@
 
 #include "core/memory.h"
 #include "core/ppu_thread.h"
+#include "core/rewind.h"
 #include "core/settings.h"
 
 namespace {
@@ -190,6 +191,7 @@ void hook_rta(PPUContext& c, u8* m) {
         u64 r2 = c.r[2], r3 = c.r[3], r4 = c.r[4], r5 = c.r[5];
         double f1 = c.f[1].d;
         tick(c, m, (u32)r3);
+        rewind_race_tick(c, m, (u32)r3, (u32)r4);
         c.r[2] = r2, c.r[3] = r3, c.r[4] = r4, c.r[5] = r5;
         c.f[1].d = f1;
         g_lock.clear(std::memory_order_release);
@@ -202,6 +204,7 @@ void hook_rta(PPUContext& c, u8* m) {
 // Called by the patched f_005b8810 (generated ppu_f014.cpp, tools\patch_fuelmap.py) for every car, every physics step: the factor its full-load
 // torque is stored with.
 float fuelmap_torque_scale(u32 s) {
+    rewind_phys_car(s);
     if (!s || s != g_player_s.load(std::memory_order_relaxed)) return 1.0f;
     float k = g_power.load(std::memory_order_relaxed);
     return k == 1.0f || !gt6_fuelmap_in_race() ? 1.0f : k;  // (out of a race the address may belong to another car)
@@ -212,6 +215,7 @@ void fuelmap_init() {
     g_next = vm_r32(DESC_RTA);
     vm_w32(DESC_RTA, vm_r32(ppu_register_host_fn(hook_rta)));
     LOGI("fuelmap: on (map %d)", g_map.load());
+    rewind_init();
 }
 
 int gt6_fuelmap_get() { return g_map.load(std::memory_order_relaxed); }

@@ -7,6 +7,11 @@
 // The default layout follows the in-game MFD's pages (core/hud.cpp PAGES) after a driving page: Fuel (with the fuel
 // map), TCS, ABS, ASM, Brake F, Brake R, Centre diff, Laps, Tyres. Controls send {"cmd":"step","item":..,"delta":..}.
 // Test aids in the address: ?page=n, ?edit=1, ?orient=portrait|landscape (without saving), ?fake=1 (sample data).
+// ?preview=1: sample data, but the layout is still loaded and saved. ?studio=1 (with preview): inside the launcher's
+// layout editor (HUD > Phone, launcher/phone_studio.inc), which drives it through window.gt6 and hides the edit bar.
+// Background: the layout's bg, 'grey' (default) or 'oled' (pure black, for OLED phones).
+// The screen stays on while the page is open: the Screen Wake Lock where the browser allows it (only on https or on
+// this PC), otherwise a silent, nearly invisible looping video, which phones also keep the screen on for.
 namespace {
 const char kPage[] = R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -31,6 +36,7 @@ button{font-family:inherit;color:inherit}
 .revtxt{display:flex;justify-content:space-between;margin-top:4px;font-size:min(13px,22cqh);color:var(--mute)}.revtxt b{color:var(--text);font-variant-numeric:tabular-nums}
 .w.shift{animation:fl .12s steps(2) infinite}@keyframes fl{50%{background:#3a1512}}
 .tyres{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:6px;min-height:0}.ty{border-radius:9px;border:2px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:0;container-type:size}
+@container (min-aspect-ratio:2/1){.tyres{grid-template-columns:repeat(4,1fr)}}
 .ty .t{font-size:min(42cqh,30cqw)}.ty .d{font-size:min(15cqh,10cqw);color:var(--mute);margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .w canvas{position:absolute;left:4px;right:4px;top:20px;bottom:4px;width:calc(100% - 8px);height:calc(100% - 24px)}
 .gv{position:absolute;right:10px;top:6px;font-size:11px;color:var(--mute);font-variant-numeric:tabular-nums}
@@ -61,6 +67,12 @@ button{font-family:inherit;color:inherit}
 .editing #pages{bottom:calc(var(--nav) + 50px + env(safe-area-inset-bottom))}
 #bar2 button,#bar2 select{border:0;border-radius:9px;background:#222a34;color:var(--text);font:600 13px system-ui;height:36px;padding:0 11px;cursor:pointer}
 #bar2 .done{background:var(--gold);color:#111;margin-left:auto}#bar2 .seg{display:flex;border-radius:9px;overflow:hidden}#bar2 .seg button{border-radius:0}#bar2 .seg button.on{background:#4a5566}
+/* background, and the launcher's layout editor */
+body.oled{--bg:#000;--panel:#000}body.oled .w{box-shadow:inset 0 0 0 1px #1c2229}html:has(body.oled){background:#000}
+.studio #bar2,.studio #editb,.studio #wait{display:none!important}.studio.editing #pages{bottom:calc(var(--nav) + env(safe-area-inset-bottom))}
+.studio.editing .w>*:not(.ed){opacity:1}.studio .wname{display:none!important}.studio.editing .w{outline-color:#2a323d}.studio.editing .w:hover{outline:2px solid #34c6b4}
+.studio .ed{opacity:0;transition:opacity .12s}.studio .w:hover .ed{opacity:1}.studio .ed button{height:24px;min-width:26px;font-size:12px}
+.studio .w-mirror{background:linear-gradient(#41546e,#62738a 48%,#2b2e33 49%,#1d1f23)}.studio .w-mirror .c{display:none}
 #pick{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9;align-items:flex-end;justify-content:center}#pick.open{display:flex}
 #pick .sheet{background:#151a21;border-radius:16px 16px 0 0;width:min(640px,100%);max-height:80%;overflow:auto;padding:14px}#pick h3{margin:0 0 10px;font-size:16px}
 #pick .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}#pick .list button{border:0;border-radius:10px;background:#222a34;color:var(--text);font:600 14px system-ui;padding:14px 8px;cursor:pointer;text-align:left}
@@ -127,15 +139,16 @@ const DEFAULT={v:1,orient:'auto',portrait:{pages:[pg('Drive',[w('mirror','W'),w(
  landscape:{pages:[pg('Drive',[w('mirror','W'),w('revs','W'),w('times','M'),w('speed','M'),w('gear','M'),w('fuel','M'),w('tyres','M'),w('g','M')]),
  pg('Fuel',[w('fuel','M'),w('fueluse','M'),w('fuelmap','M'),w('lap','S'),w('laptime','S'),w('position','S'),w('speed','S')]),...CTLPAGES('landscape'),
  pg('Laps',[w('laptime','L'),w('times','L'),w('delta','S'),w('racetime','S'),w('position','S'),w('lap','S')]),pg('Tyres',[w('tyres','L'),w('g','L')])]}};
-let LAYOUT=null,ORI='portrait',cur=0,LAST=null,LIVE=false,ws=null,EDIT=false;const FAKE=P.get('fake')=='1';
+let LAYOUT=null,ORI='portrait',cur=0,LAST=null,LIVE=false,ws=null,EDIT=false;const STUDIO=P.get('studio')=='1',PREVIEW=P.get('preview')=='1'||STUDIO,FAKE=P.get('fake')=='1'||PREVIEW,KEEP=!FAKE||PREVIEW;
 const clone=o=>JSON.parse(JSON.stringify(o));
 function valid(l){return l&&l.portrait&&l.landscape&&Array.isArray(l.portrait.pages)&&Array.isArray(l.landscape.pages);}
 function cacheGet(){try{const l=JSON.parse(localStorage.getItem('gt6layout'));return valid(l)?l:null;}catch(e){return null;}}
-function save(){LAYOUT.saved=Date.now();try{localStorage.setItem('gt6layout',JSON.stringify(LAYOUT));}catch(e){}if(!FAKE)fetch('/layout.json',{method:'POST',body:JSON.stringify(LAYOUT)}).catch(()=>{});}
+function tell(){if(STUDIO&&parent!==window)try{parent.postMessage('gt6:changed','*');}catch(e){}}
+function save(){LAYOUT.saved=Date.now();tell();try{localStorage.setItem('gt6layout',JSON.stringify(LAYOUT));}catch(e){}if(KEEP)fetch('layout.json',{method:'POST',body:JSON.stringify(LAYOUT)}).catch(()=>{});}
 function orientNow(){const o=P.get('orient')||LAYOUT.orient;return o=='portrait'||o=='landscape'?o:(innerWidth>innerHeight?'landscape':'portrait');}
 // ---- building the pages ----
 const pagesEl=$('pages'),dots=$('dots');
-function build(){ORI=orientNow();const L=LAYOUT[ORI];if(!L.pages.length)L.pages.push(pg('Page',[]));document.documentElement.style.setProperty('--cols',COLS[ORI]);pagesEl.innerHTML='';dots.innerHTML='';
+function build(){ORI=orientNow();const L=LAYOUT[ORI];if(!L.pages.length)L.pages.push(pg('Page',[]));document.documentElement.style.setProperty('--cols',COLS[ORI]);document.body.classList.toggle('oled',LAYOUT.bg=='oled');document.body.classList.toggle('studio',STUDIO);pagesEl.innerHTML='';dots.innerHTML='';
  L.pages.forEach((p,pi)=>{const s=document.createElement('section');s.className='pg';s.dataset.i=pi;p.w.forEach((x,wi)=>{if(W[x.t])s.appendChild(widget(x,pi,wi));});
  const a=document.createElement('button');a.className='addw';a.textContent='+ Add';a.style.gridColumn='span '+SIZES[ORI].S[0];a.onclick=()=>openPick(pi);s.appendChild(a);pagesEl.appendChild(s);
  const d=document.createElement('i');d.onclick=()=>go(pi);dots.appendChild(d);});
@@ -147,7 +160,7 @@ function widget(x,pi,wi){const d=W[x.t],e=document.createElement('div'),sz=SIZES
  e.querySelector('.x').onclick=ev=>{ev.stopPropagation();LAYOUT[ORI].pages[pi].w.splice(wi,1);save();build();};
  e.addEventListener('pointerdown',ev=>startDrag(ev,e));return e;}
 function go(i,instant){const n=LAYOUT[ORI].pages.length;i=Math.max(0,Math.min(n-1,i));pagesEl.scrollTo({left:i*pagesEl.clientWidth,behavior:instant?'auto':'smooth'});}
-function mark(){const i=Math.round(pagesEl.scrollLeft/Math.max(1,pagesEl.clientWidth));cur=i;Q('#dots i').forEach((d,k)=>d.classList.toggle('on',k===i));const p=LAYOUT[ORI].pages[i];$('pname').textContent=p?p.name:'';try{localStorage.setItem('gt6page',i);}catch(e){}}
+function mark(){const i=Math.round(pagesEl.scrollLeft/Math.max(1,pagesEl.clientWidth));cur=i;Q('#dots i').forEach((d,k)=>d.classList.toggle('on',k===i));const p=LAYOUT[ORI].pages[i];$('pname').textContent=p?p.name:'';try{localStorage.setItem('gt6page',i);}catch(e){}tell();}
 pagesEl.addEventListener('scroll',()=>{clearTimeout(pagesEl._t);pagesEl._t=setTimeout(mark,60);});
 $('prev').onclick=()=>go(cur-1);$('next').onclick=()=>go(cur+1);addEventListener('keydown',e=>{if(e.key==='ArrowLeft')go(cur-1);if(e.key==='ArrowRight')go(cur+1);});
 let lastOri=null;addEventListener('resize',()=>{if(!LAYOUT)return;if(orientNow()!==ORI)build();else go(cur,true);});
@@ -182,9 +195,24 @@ const FAKEJ={active:true,rpm:7350,rpm_max:7800,kmh:187.4,gear:4,fuel:38.6,tank:6
 function connect(){try{ws=new WebSocket('ws://'+location.host+'/ws');}catch(e){return poll();}ws.onopen=()=>$('conn').classList.add('on');ws.onmessage=e=>{try{render(JSON.parse(e.data));}catch(_){}};
  ws.onclose=()=>{$('conn').classList.remove('on');LIVE=false;document.body.classList.remove('on');$('waitwhy').textContent='Not connected to the game. Retrying…';setTimeout(connect,1500);};}
 async function poll(){try{render(await(await fetch('/state.json',{cache:'no-store'})).json());$('conn').classList.add('on');}catch(e){$('conn').classList.remove('on');}setTimeout(poll,50);}
+// ---- keep the screen on while the dashboard is open ----
+let WL=null;const NS=document.createElement('video');NS.muted=true;NS.loop=true;NS.setAttribute('muted','');NS.setAttribute('playsinline','');NS.setAttribute('aria-hidden','true');
+NS.style.cssText='position:fixed;left:0;top:0;width:100vw;height:100vh;object-fit:cover;opacity:.01;pointer-events:none;z-index:-1';
+NS.src='data:video/mp4;base64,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';
+async function awake(){if(FAKE||document.visibilityState!=='visible')return;
+ if('wakeLock' in navigator&&window.isSecureContext){try{if(!WL){WL=await navigator.wakeLock.request('screen');WL.addEventListener('release',()=>{WL=null;});}return;}catch(e){}}
+ if(!NS.parentNode)document.body.appendChild(NS);if(NS.paused){const p=NS.play();if(p&&p.catch)p.catch(()=>{});}}
+document.addEventListener('visibilitychange',awake);addEventListener('pointerdown',awake,true);addEventListener('touchend',awake,true);
+// ---- for the launcher's layout editor (?studio=1): its panel reads and changes the layout through this ----
+// (a gauge ticked off and on again goes back where it was, at its old size)
+const GONE={};window.gt6={W,pg,w,DEFAULT,clone,save,build,get layout(){return LAYOUT;},get ori(){return ORI;},get cur(){return cur;},show:i=>{cur=i;build();},
+ add:t=>{const l=pages()[cur].w,g=GONE[ORI+cur+t];if(g)l.splice(Math.min(g.i,l.length),0,g.x);else l.push(w(t,t=='revs'||t=='mirror'?'W':W[t].ctl?'L':'M'));save();build();},
+ remove:t=>{const l=pages()[cur].w;for(let i=l.length-1;i>=0;i--)if(l[i].t==t){GONE[ORI+cur+t]={i,x:l[i]};l.splice(i,1);}save();build();}};
 // ---- start: the PC's saved layout, else the cached one, else the default ----
-(async()=>{LAYOUT=cacheGet();if(!FAKE)try{const r=await(await fetch('/layout.json',{cache:'no-store'})).json();if(valid(r)&&(!LAYOUT||(r.saved||0)>=(LAYOUT.saved||0)))LAYOUT=r;}catch(e){}
- if(!valid(LAYOUT))LAYOUT=clone(DEFAULT);try{cur=+localStorage.getItem('gt6page')||0;}catch(e){}if(P.get('page'))cur=+P.get('page');build();if(P.get('edit')=='1')setEdit(true);
- if(FAKE){$('conn').classList.add('on');const tick=k=>{FAKEJ.acc[0]=7.2*Math.sin(k/6);FAKEJ.acc[2]=-4.1*Math.cos(k/6);render(FAKEJ);};for(let k=0;k<30;k++)tick(k);}else if('WebSocket' in window)connect();else poll();})();
+(async()=>{LAYOUT=cacheGet();if(KEEP)try{const r=await(await fetch('layout.json',{cache:'no-store'})).json();if(valid(r)&&(PREVIEW||!LAYOUT||(r.saved||0)>=(LAYOUT.saved||0)))LAYOUT=r;else if(!valid(r))LAYOUT=null;}catch(e){}  // (no file on the PC: the default, as the game shows; the cache only when the PC can't be reached)
+ if(!valid(LAYOUT))LAYOUT=clone(DEFAULT);try{cur=+localStorage.getItem('gt6page')||0;}catch(e){}if(P.get('page'))cur=+P.get('page');build();if(P.get('edit')=='1'||STUDIO)setEdit(true);tell();
+ if(FAKE){$('conn').classList.add('on');const tick=k=>{FAKEJ.acc[0]=7.2*Math.sin(k/6);FAKEJ.acc[2]=-4.1*Math.cos(k/6);render(FAKEJ);};for(let k=0;k<30;k++)tick(k);}else if('WebSocket' in window)connect();else poll();awake();
+ if(!FAKE)setInterval(async()=>{if(EDIT||document.visibilityState!=='visible')return;try{const r=await(await fetch('layout.json',{cache:'no-store'})).json();
+  if(valid(r)&&(r.saved||0)>(LAYOUT.saved||0)){LAYOUT=r;try{localStorage.setItem('gt6layout',JSON.stringify(r));}catch(e){}build();}}catch(e){}},4000);})();  // (a layout changed in the launcher shows up within a few seconds)
 </script></body></html>)HTML";
 }  // namespace

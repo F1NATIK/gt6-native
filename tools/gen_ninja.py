@@ -43,7 +43,9 @@ out.append("rule link\n  command = $cxx -fuse-ld=lld -g1 -Wl,--pdb=GT6.pdb -o $o
            # race_limit_minute (00155e34, 004637b4, 00464fec) and the event's GameParameter (0034a454, 0034215c)
            " -Wl,--wrap=_Z10f_00155e34R10PPUContextPh -Wl,--wrap=_Z10f_004637b4R10PPUContextPh"
            " -Wl,--wrap=_Z10f_00464fecR10PPUContextPh -Wl,--wrap=_Z10f_0034a454R10PPUContextPh"
-           " -Wl,--wrap=_Z10f_0034215cR10PPUContextPh\n"
+           " -Wl,--wrap=_Z10f_0034215cR10PPUContextPh"
+           # Race rewind (runtime/core/rewind.cpp): all cars' physics step (0048b05c)
+           " -Wl,--wrap=_Z10f_0048b05cR10PPUContextPh\n"
            "  rspfile = $out.rsp\n  rspfile_content = $in\n  description = link $out")
 objs = []
 out.append("rule cxx_tp\n  command = $cxx %s -O2 -w -MD -MF $out.d -c $in -o $out\n  depfile = $out.d\n  deps = gcc\n"

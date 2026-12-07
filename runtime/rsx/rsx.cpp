@@ -12,6 +12,8 @@
 #include "spu/spu.h"
 #include "spu/spu_channels.h"
 
+void camera_view_fifo_at(u32 get);  // core/camera_view.cpp (true triple: a TV camera's view on its own frame)
+
 namespace rsx {
 
 Gcm g_gcm;
@@ -648,6 +650,7 @@ static void fifo_thread() {
             continue;
         }
         g_cur_get = get;
+        camera_view_fifo_at(get);
         u32 cmd = fifo_read(get);
         // A jump to itself parks the FIFO until the CPU rewrites it: the GPU's back end finishes its
         // work meanwhile, so copies and occlusion reports still pending land now (the CPU may be

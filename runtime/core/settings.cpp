@@ -135,6 +135,9 @@ bool settings_parse(const std::string& path, Settings& s) {
         else if (k == "cheat_no_penalties") s.cheat_no_penalties = n != 0;
         else if (k == "cheat_unlock_all") s.cheat_unlock_all = n != 0;
         else if (k == "cheat_any_first_car") s.cheat_any_first_car = n != 0;
+        else if (k == "rewind") s.rewind = n != 0;
+        else if (k == "rewind_seconds") s.rewind_seconds = n < 1 ? 1 : n > 30 ? 30 : n;
+        else if (k == "login_bonus") s.login_bonus = n != 0;
         else if (k == "cheat_unlock_coffee") s.cheat_unlock_coffee = n != 0;
         else if (k == "cheat_unlock_license_b") s.cheat_unlock_license_b = n != 0;
         else if (k == "cheat_unlock_license_a") s.cheat_unlock_license_a = n != 0;

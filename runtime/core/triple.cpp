@@ -49,6 +49,16 @@ std::vector<RECT> monitors() {
 }
 
 bool find_screens(RECT out[3]) {
+    // GT6_TRIPLE_FAKE=<w>x<h> (measuring only, when the three screens are switched off): three screens of that size side
+    // by side from the desktop's 0,0, whatever is connected; the window reaches past the desktop
+    if (const char* f = getenv("GT6_TRIPLE_FAKE")) {
+        int w = 0, h = 0;
+        if (sscanf(f, "%dx%d", &w, &h) == 2 && w > 0 && h > 0) {
+            for (int i = 0; i < 3; i++) out[i] = RECT{i * w, 0, (i + 1) * w, h};
+            LOGW("triple: GT6_TRIPLE_FAKE: three pretend screens of %dx%d", w, h);
+            return true;
+        }
+    }
     const std::vector<RECT> mons = monitors();
     const std::string& want = g_settings.span_monitors;
     if (!want.empty()) {
@@ -186,7 +196,14 @@ float triple_panorama_aspect() {
 
 int triple_rows() {
     const int r = g_settings.span_res;
-    return r > 0 ? r : triple_window().h;
+    if (r > 0) return r;
+    const int h = triple_window().h;  // (decides first)
+    // Kyle's picks, 4 Dec (fake 3x 2560x1440 measurements, tools\measure_rest.ps1):
+    // true triple has no TAA yet, so it draws 1.5x the rows (supersampling) up to 2160: 60.0 fps at 2160 (f5)
+    if (g_mode == 2) return std::max(h, std::min(h * 3 / 2, 2160));
+    // panorama with TAA: FSR over the 48:9 picture at 1440 rows gave 43.5 fps (f2b); at 1080 rows 58.1 (f4)
+    if (g_mode == 1 && g_settings.anti_aliasing == 5) return std::min(h, 1080);
+    return h;
 }
 
 bool triple_true() {
@@ -197,7 +214,11 @@ bool triple_true() {
 // Units: cm. The eye at the origin looking along +z; the centre screen in the plane z = eye, its middle straight ahead.
 // The right screen is hinged at x = w/2 + gap on that plane and turned in by the angle, its own frame turned the same
 // way: forward (sin a, cos a), right (cos a, -sin a). In that frame it sits at depth d' and spans u0 .. u0 + w across.
-void triple_geometry(TripleGeometry* g) {
+void triple_geometry(TripleGeometry* g) { triple_geometry_for(g, 0.0f); }
+
+// cam_fov > 0 (radians, vertical): a race TV camera's own view on the centre screen (the eye as far from it as that
+// view needs) and the sides turned to face that eye, so a long lens gives near-flat sides and a wide one turned-in sides
+void triple_geometry_for(TripleGeometry* g, float cam_fov) {
     const Settings& s = g_settings;
     const TripleRect scr = triple_screen(1);
     const float px_w = scr.w > 0 ? (float)scr.w : 16.0f, px_h = scr.h > 0 ? (float)scr.h : 9.0f;
@@ -207,11 +228,13 @@ void triple_geometry(TripleGeometry* g) {
     g->gap = std::max(0, std::min(s.triple_bezel_mm, 200)) / 10.0f;
     const float half = g->screen_w * 0.5f;
     // the eye's distance: from the field of view across the centre screen when one is given
-    if (s.triple_fov >= 20 && s.triple_fov <= 160) g->eye = half / tanf(s.triple_fov * 0.5f * kDeg);
+    const bool tv_cam = cam_fov > 0.0f;
+    if (tv_cam) g->eye = g->screen_h * 0.5f / tanf(std::min(std::max(cam_fov, 0.5f * kDeg), 120.0f * kDeg) * 0.5f);
+    else if (s.triple_fov >= 20 && s.triple_fov <= 160) g->eye = half / tanf(s.triple_fov * 0.5f * kDeg);
     else g->eye = s.triple_eye_cm >= 20 && s.triple_eye_cm <= 300 ? (float)s.triple_eye_cm : 70.0f;
     const float d = g->eye, A = half + g->gap;
     float a;
-    if (s.triple_angle > 0 && s.triple_angle < 90) a = s.triple_angle * kDeg;
+    if (!tv_cam && s.triple_angle > 0 && s.triple_angle < 90) a = s.triple_angle * kDeg;
     else {  // facing the eye: the line from the eye to the side screen's middle meets it square on (u0 + w/2 = 0)
         const float R = sqrtf(A * A + d * d), phi = atan2f(d, A);
         a = acosf(std::max(-1.0f, std::min(1.0f, -half / R))) - phi;
@@ -249,13 +272,7 @@ float triple_game_fov() {
 // tp0 = (game's tan of half width, centre x scale, centre y scale, cos a), tp1 = (sin a, side x scale, side x offset,
 // side y scale). The game's clip x is a_w * x_view with a_w = 1 / tan(half width), so x_view / depth comes back as
 // clip x times tp0.x; the side screen's own projection is x_ndc = Ax * x' / d' + Ox (an off-centre frustum).
-void triple_view_consts(float game_fov, float out[8]) {
-    static TripleGeometry g;
-    static bool have;
-    if (!have) {
-        triple_geometry(&g);
-        have = true;
-    }
+static void view_consts(const TripleGeometry& g, float game_fov, float out[8]) {
     const float tv = tanf(game_fov * 0.5f), th = tv * 16.0f / 9.0f;
     const float a = g.angle_deg * kDeg;
     out[0] = th;
@@ -266,6 +283,28 @@ void triple_view_consts(float game_fov, float out[8]) {
     out[5] = 2.0f / (g.s_xr - g.s_xl);  // (X = clip x * tp0.x is the view's own x, in the units of its depth, clip w)
     out[6] = -(g.s_xl + g.s_xr) / (g.s_xr - g.s_xl);
     out[7] = tv / g.s_ty;
+}
+
+void triple_view_consts(float game_fov, float out[8]) {
+    static TripleGeometry g;
+    static bool have;
+    if (!have) {
+        triple_geometry(&g);
+        have = true;
+    }
+    view_consts(g, game_fov, out);
+}
+
+float triple_tv_game_fov(float cam_fov) {
+    TripleGeometry g;
+    triple_geometry_for(&g, cam_fov);
+    return g.game_v_deg * kDeg;
+}
+
+void triple_tv_view_consts(float cam_fov, float out[8]) {
+    TripleGeometry g;
+    triple_geometry_for(&g, cam_fov);
+    view_consts(g, g.game_v_deg * kDeg, out);
 }
 
 int triple_present_blits(float src_w, int, int, int, int, TripleBlit out[3]) {

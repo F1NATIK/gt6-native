@@ -12,6 +12,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -454,6 +455,80 @@ bool patch_tiers() {
     if (ok) LOGI("cheat: %u career tiers opened for licence tests", (unsigned)keys.size());
     return true;
 }
+// Login bonus. Online GT6 raised prize money for each day in a row you played (Update 1.02): 110, 130, 150, 170, then
+// 200% from the fifth day. The game does it all in its scripts: projects/gt6/gtmode/GTModeRoot.ad checkLoginPresent
+// steps user_profile.context.exp_factor through that table once a day, and GameContext.getBonusRatio() hands it to every
+// prize (career, missions, quick races), the start menu's day badge and the prize dialog. Both only run when signed in
+// online, and getBonusRatio throws away anything above 2.0, so offline there is never a bonus.
+//
+// Here GT6.exe keeps the day count itself (login_bonus.txt beside savedata, which the launcher's Home page reads too)
+// with the game's own rules, and getBonusRatio returns today's figure. Kyle's table goes on past 200% to 250%:
+const float kLoginBonus[] = {1.1f, 1.3f, 1.5f, 1.7f, 2.0f, 2.25f, 2.5f};
+const int kLoginBonusSteps = (int)(sizeof(kLoginBonus) / sizeof(kLoginBonus[0]));
+
+// Days since 1 Jan 1970 of today's local date.
+int local_day() {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    int y = t.wYear, m = t.wMonth, d = t.wDay;
+    y -= m <= 2;
+    const int era = y / 400, yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+// Today's step in kLoginBonus. The game's rules (checkLoginPresent): the first day ever is step 0; again on the same
+// day changes nothing; the next day goes one step up; after missing 1 to 3 days it goes down one step for each day
+// missed; after 4 or more days (or a clock set back) it starts again at step 0.
+int login_bonus_step(const std::string& home) {
+    const std::string path = home + "login_bonus.txt";
+    int day = 0, step = -1;
+    if (FILE* f = fopen(path.c_str(), "r")) {
+        char line[64];
+        while (fgets(line, sizeof(line), f)) {
+            if (!strncmp(line, "day=", 4)) day = atoi(line + 4);
+            if (!strncmp(line, "step=", 5)) step = atoi(line + 5);
+        }
+        fclose(f);
+    }
+    const int today = local_day(), diff = today - day;
+    if (step < 0 || step >= kLoginBonusSteps || day <= 0) step = 0;
+    else if (diff == 0) return step;
+    else if (diff == 1) step = std::min(step + 1, kLoginBonusSteps - 1);
+    else if (diff >= 2 && diff <= 4) step = std::max(step - (diff - 1), 0);
+    else step = 0;
+    if (FILE* f = fopen(path.c_str(), "w")) {
+        fprintf(f, "# Login bonus: the day GT6 last started (days since 1970, local time) and the bonus step that day.\n"
+                   "# Steps 0-6 are 110, 130, 150, 170, 200, 225, 250%% prize money.\nday=%d\nstep=%d\n", today, step);
+        fclose(f);
+    }
+    return step;
+}
+
+// getBonusRatio() becomes `return <bonus>;`. The float constant record is borrowed from the method's own `> 2.0` test.
+bool patch_login_bonus(float bonus) {
+    u32 m = find_method("scripts/gt6/global_status/GameContext.ad", "getBonusRatio");
+    if (!m) return false;
+    u32 float_op = 0, ret = 0;
+    for (u32 p = vm_r32(m + M_BEGIN), e = vm_r32(m + M_END); p < e; p += 4) {
+        u32 i = vm_r32(p), op = vm_r32(i) >> 24;
+        if (!float_op && op != OP_INT && vm_r32(i + 4) == 0x40000000u) float_op = op;  // 2.0f
+        if (op == OP_RETURN) ret = i;
+    }
+    if (!float_op || !ret) {
+        LOGW("login bonus: getBonusRatio isn't laid out as expected (float %x, return %x)", float_op, ret);
+        return true;  // (don't keep trying)
+    }
+    u32 bits;
+    memcpy(&bits, &bonus, 4);
+    u32 value = make2(float_op, bits);
+    if (!value || !insert_at(m, 0, [&](u32, std::vector<u32>& x) { x.insert(x.end(), {value, ret}); })) {
+        LOGW("login bonus: out of guest memory");
+        return true;
+    }
+    LOGI("login bonus: prize money x%.2f today", bonus);
+    return true;
+}
+
 // Debug: GT6_MEMDUMP=<s>,<s>,...: guest memory below RSX local (0xC0000000) to memdump_<s>.bin at
 // those seconds after start, as records of (u32 address, u32 size, bytes), to read the game's
 // scripts and data from outside.
@@ -554,19 +629,22 @@ void cheats_start(const std::string& hdd0) {
             }
         }).detach();
     }
-    if (!credits && !race && !unlock && !some && !first_car) return;
-    backup_saves(hdd0 + "\\home\\00000001\\");
+    // (the login bonus counts a day whenever the game starts, like signing in did)
+    float bonus = g_settings.login_bonus ? kLoginBonus[login_bonus_step(hdd0 + "\\home\\00000001\\")] : 0.0f;
+    if (!credits && !race && !unlock && !some && !first_car && !bonus) return;
+    if (credits || race || unlock || some || first_car) backup_saves(hdd0 + "\\home\\00000001\\");
     // The scripts load once, early in boot; this is in time for the save data being applied.
-    std::thread([credits, race, unlock, some]() mutable {
+    std::thread([credits, race, unlock, some, bonus]() mutable {
         u64 t0 = GetTickCount64();
-        while (credits || race || unlock || some) {
+        while (credits || race || unlock || some || bonus) {
             scan_methods();
+            if (bonus && patch_login_bonus(bonus)) bonus = 0;
             if (credits && patch_credits(g_settings.cheat_credits)) credits = false;
             if (race && patch_race()) race = false;
             if (unlock && patch_unlock()) unlock = false;
             if (some && patch_tiers()) some = false;
             if (GetTickCount64() - t0 > 300000) {
-                LOGW("cheats: scripts never loaded (credits %d, race rules %d, unlock %d)", credits, race, unlock);
+                LOGW("cheats: scripts never loaded (credits %d, race rules %d, unlock %d, login bonus %d)", credits, race, unlock, bonus != 0);
                 return;
             }
             Sleep(GetTickCount64() - t0 < 60000 ? 50 : 500);

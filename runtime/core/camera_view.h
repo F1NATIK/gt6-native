@@ -21,5 +21,9 @@ bool camera_view_wide_cull();
 // three screens; and the vertical view the game was told for it (radians).
 bool camera_view_triple_live();
 float camera_view_triple_game_fov();
+// A race TV camera is drawn now (fly-by, replays): its own vertical view in radians; 0 when it's the car's view.
+float camera_view_triple_tv_fov();
+// (rsx FIFO thread) the FIFO is at command get: a TV camera view stamped there becomes the drawn one.
+void camera_view_fifo_at(u32 get);
 // How much the mirror's pass is enlarged to keep the game's own view while the projection is changed; 1, 1: not at all.
 void camera_view_mirror_scale(float* sx, float* sy);

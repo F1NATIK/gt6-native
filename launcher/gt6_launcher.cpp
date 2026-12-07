@@ -132,7 +132,8 @@ wstring trim(const wstring& s) {
 int cfg_int(const wchar_t* k) { return _wtoi(g_cfg[k].c_str()); }
 
 // ---- the options --------------------------------------------------------------------------------
-enum Page { P_HOME, P_DISPLAY, P_GRAPHICS, P_GAME, P_OPPONENTS, P_HUD, P_CONTROLS, P_EDITOR, P_CHEATS, P_SAVES, P_GARAGE, P_FILES, P_ADVANCED, P_COUNT };
+enum Page { P_HOME, P_DISPLAY, P_GRAPHICS, P_GAME, P_OPPONENTS, P_HUD, P_CONTROLS, P_EDITOR, P_CHEATS, P_SAVES, P_GARAGE, P_FILES, P_ADVANCED, P_COUNT,
+            P_HUD_PHONE = P_COUNT };  // (not in the sidebar: the HUD page's Phone tab, hud_page.inc)
 const wchar_t* const kPageNames[P_COUNT] = {L"Home", L"Display", L"Graphics", L"Game", L"Opponents", L"HUD", L"Controls", L"Track Editor", L"Cheats", L"Game saves", L"Garage", L"Game files", L"Advanced"};
 int g_files_section = 2;  // Game files page: 2 Install (one_click.inc); under Advanced, 0 Steps and 1 Locations
 bool g_files_manual;  // Locations shows every path in a text box
@@ -142,7 +143,7 @@ const wchar_t* const kPageDesc[P_COUNT] = {
     L"Picture quality, and what the game draws.",
     L"How the game behaves, sounds and starts.",
     L"How the AI drivers race against you.",
-    L"Extra displays drawn over the race picture.",
+    L"Extra displays drawn over the race picture, and the phone dashboard.",
     L"Your gamepad, wheel, pedals, shifters and force feedback.",
     L"Draw your own tracks and race them, with GT6LocalServer on this PC.",
     L"Optional changes to the game. All off by default.",
@@ -307,12 +308,13 @@ void init_options() {
         L"1", "PS3 system language id", "language");
     add(P_GAME, nullptr, L"hide_cursor", L"Hide mouse cursor", L"Hides the mouse pointer while it's over the game.", T, {}, L"1", "1: no mouse pointer over the game window",
         "hide_cursor");
-    add(P_GAME, L"Phone dashboard", L"phone_dashboard", L"Phone dashboard",
-        L"Live speed, revs, lap times, fuel use, tyres and g-forces on your phone or tablet, over your home network. Scan the code below with the phone's camera. Windows may ask once to allow GT6 on private networks.",
+    // (the phone dashboard's rows are on the HUD page's Phone tab)
+    add(P_HUD_PHONE, L"Phone dashboard", L"phone_dashboard", L"Phone dashboard",
+        L"Live speed, revs, lap times, fuel use, tyres and g-forces on your phone or tablet, over your home network. Scan the code below with the phone's camera. Windows may ask once to allow GT6 on private networks. The phone's screen stays on while the dashboard is open.",
         T, {}, L"0", "1: the phone dashboard at http://<this PC>:<phone_port>/ (core/phone.cpp)", "phone_dashboard");
-    add(P_GAME, nullptr, L"phone_mirror", L"Rear-view mirror on the phone", L"Adds the rear-view mirror as live video at the top of the dashboard. Vulkan only. Only sent while the page is open.", T, {}, L"0",
+    add(P_HUD_PHONE, nullptr, L"phone_mirror", L"Rear-view mirror on the phone", L"Adds the rear-view mirror as live video at the top of the dashboard. Vulkan only. Only sent while the page is open.", T, {}, L"0",
         "1: the rear-view mirror as a video stream on the phone dashboard (Vulkan)", "phone_mirror");
-    g_opts.push_back({P_GAME, nullptr, nullptr, L"Open on your phone", L"", K_PHONE, {}, L"", nullptr, "phone_dashboard"});
+    g_opts.push_back({P_HUD_PHONE, nullptr, nullptr, L"Open on your phone", L"", K_PHONE, {}, L"", nullptr, "phone_dashboard"});
 
     // Controls: the Gamepad sub-tab draws these, the rest of the page is in controls.inc
     add(P_CONTROLS, nullptr, L"button_style", L"Controller", L"Shows its picture here, and its buttons in the game's prompts. It doesn't change what the buttons do.", S,
@@ -351,6 +353,9 @@ void init_options() {
 
     add(P_EDITOR, nullptr, L"long_courses", L"Long courses", L"Tracks up to 33 km on every map. Without it, Eifel Flat stops at 15 km and other maps at 18 to 30 km, as longer ones can crash while loading.", T, {}, L"0",
         "1: long or winding user-created tracks load, 0: the game's own behaviour, which crashes on some", "long_courses");
+
+    add(P_CHEATS, L"Bonus", L"login_bonus", L"Login bonus", L"Prize money bonus for playing on days in a row, as in online GT6: 110, 130, 150, 170, 200, 225, then 250%. Each day missed drops it a step; 4 days away starts again at 110%. Shown on the Home page.", T, {}, L"1",
+        "1: prize money bonus for playing on days in a row (online GT6's login bonus), 110% up to 250%", "login_bonus");
 
     // Cheats (all off by default)
     add(P_CHEATS, L"Career", L"cheat_credits", L"Credits", L"Raises your credits to at least this, also before each purchase. Saved with your game.", S,
@@ -1610,6 +1615,8 @@ bool draw(float x, float y, float w, float h) {
 const wchar_t* caption() { return kCount ? kSlideCaptions[order[fade_amount() > 0.5f ? (at + 1) % kCount : at]] : L""; }
 }  // namespace slides
 
+namespace spin { void draw_home_button(float x, float y); }  // daily_spin.inc
+namespace login_bonus { void draw_home_card(float x, float y); }  // login_bonus.inc
 void draw_home(float x0, float y0) {
     const float hero_h = std::max(530.f, kH - y0 - 150);  // (the picture fills a taller window; the tiles stay at the bottom)
     float cw = kW - x0;
@@ -1663,7 +1670,9 @@ void draw_home(float x0, float y0) {
         g_g->FillPolygon(&wb, tri, 3);
         text(L"PLAY", x + 88, py, 90, 52, F_PLAY, C_TEXT);
         hit(x, py, 196, 52, [] { play(); });
+        spin::draw_home_button(x + 212, py);
     }
+    login_bonus::draw_home_card(x + (running ? 330 : 420), py);
 
     // what's set up, each opening its page
     const float row_w = std::min(cw - kPad * 2, kMaxCW);
@@ -1975,19 +1984,12 @@ void draw_editor(float x, float y) {
     y += 36 + 24;
     g_page_h[P_EDITOR] = y + g_scroll[P_EDITOR];
 }
-void draw_cheats(float x, float y) {
-    float top = draw_page_title(P_CHEATS, x, y);
-    float end = draw_options(P_CHEATS, x, top);
-    if (end == top) {
-        rrect(x, top, kCW, 96, 12, C_CARD);
-        text(L"Cheats are on the way", x + 18, top + 18, kCW - 36, 24, F_VALUE, C_TEXT);
-        text(L"They'll appear here as soon as the game build supports them.", x + 18, top + 48, kCW - 36, 22, F_BODY, C_MUTED);
-        end = top + 96;
-    }
-    g_page_h[P_CHEATS] = end + 24 + g_scroll[P_CHEATS];
-}
+#include "garage4_ui.inc"    // garage4: teal pieces, scroll regions, popover, car pictures
+#include "cheats_cards.inc"  // garage4: the Cheats page as cards (draw_cheats)
 #include "game_saves.inc"
 #include "garage_page.inc"
+#include "daily_spin.inc"  // the Home page's once-a-day prize wheel
+#include "login_bonus.inc"  // the Home page's login bonus card
 #include "game_setup.inc"
 #include "game_updates.inc"
 #include "file_locations.inc"
@@ -2204,7 +2206,8 @@ void paint(HDC out) {
     g_dc = dc;
     g_g = &g;
     g_hits.clear();
-    g_top_layer = g_confirm.open ? 2 : g_dd.open ? 1 : 0;
+    g4::g_scrollers.clear();  // garage4
+    g_top_layer = g_confirm.open ? 3 : spin::g_open || g4::popover_open() ? 2 : g_dd.open ? 1 : 0;  // garage4: popover layer 2 (as the spin wheel), confirm 3
     g_layer = 0;
 
     fill(0, 0, kW, kH, C_BG);
@@ -2238,14 +2241,23 @@ void paint(HDC out) {
     }
     if (g_page == P_EDITOR && g_editor_open) wv::move(editor_view_rect());  // (the window can be resized)
     wv::show(g_page == P_EDITOR && g_editor_open && !g_confirm.open);
+    hudp::phone::place();  // the Phone tab's live preview of the phone screen
     g_view = {0, 0, kW, kH};
     draw_sidebar();
     if (g_dd.open) {
         g_layer = 1;
         draw_dropdown();
     }
-    if (g_confirm.open) {
+    if (spin::g_open) {
         g_layer = 2;
+        spin::draw();
+    }
+    if (g4::popover_open()) {  // garage4
+        g_layer = 2;
+        g4::draw_popover();
+    }
+    if (g_confirm.open) {
+        g_layer = 3;
         draw_confirm();
     }
     g.Flush(gp::FlushIntentionSync);
@@ -2520,6 +2532,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (now < 0 && g_dd.open) {
             g_dd.open = false;
             InvalidateRect(h, nullptr, FALSE);
+        } else if (now < 0 && g4::popover_open() && !g_confirm.open) {  // garage4: a click outside closes it
+            g4::close_popover();
         }
         g_pressed = -1;
         return 0;
@@ -2533,6 +2547,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             POINT pt{(short)LOWORD(lp), (short)HIWORD(lp)};
             ScreenToClient(h, &pt);
             if (hudp::wheel(GET_WHEEL_DELTA_WPARAM(wp), (pt.x - g_ox) / g_s, (pt.y - g_oy) / g_s)) return 0;
+            if (!g_dd.open && !g_confirm.open && !spin::g_open && g4::wheel(GET_WHEEL_DELTA_WPARAM(wp), (pt.x - g_ox) / g_s, (pt.y - g_oy) / g_s)) return 0;  // garage4
         }
         if (g_dd.open || g_confirm.open || !files_scrolls()) return 0;
         float maxs = std::max(0.f, g_page_h[g_page] - kH);
@@ -2547,14 +2562,16 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == '0' || wp == VK_NUMPAD0) return set_zoom(1), 0;
         }
         if (hudp::key(wp)) return 0;
+        if (!g_dd.open && !g_confirm.open && !spin::g_open && !g4::popover_open() && cheatcode::key(wp, lp)) return 0;  // the cheat code (Cheats page, locked)
         if (wp == VK_ESCAPE) {
-            const bool closed_something = !g_capture_key.empty() || g_dd.open || g_confirm.open;
+            const bool closed_something = !g_capture_key.empty() || g_dd.open || g_confirm.open || spin::g_open || g4::popover_open();
             if (!g_capture_key.empty()) capture_end();
             if (g_dd.open) g_dd.open = false;
+            else if (g4::popover_open() && !g_confirm.open) g4::close_popover();  // garage4
             else if (g_confirm.open) {
                 g_confirm.open = false;
                 update_edits_visible();
-            }
+            } else if (spin::g_open) spin::close();
             if (!closed_something && g_fullscreen) toggle_fullscreen();  // Esc leaves full screen once nothing else is open
             InvalidateRect(h, nullptr, FALSE);
         } else if (wp == VK_RETURN && g_confirm.open) {
@@ -2563,7 +2580,9 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             update_edits_visible();
             InvalidateRect(h, nullptr, FALSE);
             if (fn) fn();
-        } else if (wp == VK_RETURN && !g_dd.open) {
+        } else if (wp == VK_RETURN && spin::g_open) {
+            if (spin::g_state == 0) spin::start_spin();
+        } else if (wp == VK_RETURN && !g_dd.open && !g4::popover_open()) {  // garage4: not under its popover
             play();
         }
         return 0;
@@ -2579,6 +2598,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == TIMER_UPD) InvalidateRect(h, nullptr, FALSE);
         if (wp == TIMER_CONTROLS) ctl::poll();
         if (wp == TIMER_SLIDES) slides::tick();
+        if (wp == spin::TIMER_SPIN) spin::timer();
+        if (wp == cheatcode::TIMER_PAD) cheatcode::tick();
         if (wp == TIMER_GAME && g_hdr_setup_running) {
             hdr_setup_poll();
             return 0;
@@ -2780,6 +2801,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdline, int show) {
     if (!t) t = wcsstr(cmdline, L"--tab ");
     if (t) g_page = (Page)std::clamp(_wtoi(wcschr(t, L' ') + 1), 0, P_COUNT - 1);
     update_edits_visible();
+    if (wcsstr(cmdline, L"--spin")) spin::open();  // opens on the Daily Spin wheel
     if (missing_files()) finder::start(false);  // a first run, or files that have moved: fill in what can be found
 
     std::vector<std::string> wanted;

@@ -26,6 +26,7 @@
 #include "core/memory.h"
 #include "core/phone.h"
 #include "core/ppu_thread.h"
+#include "core/rewind.h"
 #include "core/settings.h"
 // The engine / fuel map (core/fuelmap.cpp, its own work): an MFD page when it is built in.
 #if __has_include("core/fuelmap.h")
@@ -3237,7 +3238,10 @@ void hud_pad(u16& d1) {
     press(joy & ~joy_was);
 }
 
-bool hud_visible() { return (g_on && live()) || live_menu_open(); }
+bool hud_visible() {
+    char note[160];
+    return (g_on && live()) || live_menu_open() || rewind_note(note, sizeof(note));  // (the rewind line shows in a pause)
+}
 
 // From the phone dashboard: the same change the MFD's up/down makes, applied by the next race frame (tick).
 bool hud_rta_step(int item, int steps) {
@@ -3258,7 +3262,9 @@ bool hud_engine(float& rpm, float& max_rpm, int& gear) {
 
 
 const HudImage* hud_frame(int win_w, int win_h, int pic_x, int pic_y, int pic_w, int pic_h) {
-    if (!hud_visible() || win_w < 64 || win_h < 64 || !gp::load()) {
+    char rewind_line[160];
+    const bool rewinding = rewind_note(rewind_line, sizeof(rewind_line));
+    if ((!hud_visible() && !rewinding) || win_w < 64 || win_h < 64 || !gp::load()) {
         static u64 said;  // testing aid: why there is no overlay, once a second
         u64 t = host_time_us(), live_at = g_live_us.load(std::memory_order_relaxed);
         if (getenv("GT6_HUD_LOG") && live_at && t - said > 1000000) {
@@ -3311,6 +3317,14 @@ const HudImage* hud_frame(int win_w, int win_h, int pic_x, int pic_y, int pic_w,
     }
     for (int i = 0; i < HUD_PIECES; i++) g_shown_at[i] = g_piece_at[i];
     if (race && g_edit) add(draw_edit(p, pic_w, pic_h));
+    if (rewinding) {  // race rewind (core/rewind.cpp): a line at the top of the picture
+        p.look = 0, p.game = false, p.opacity = -1, p.u = p.base_u;
+        const float u = p.u, bw = 560 * u, bh = 30 * u, bx = pic_x + (pic_w - bw) / 2, by = pic_y + 10 * u;  // (above GT6's mirror)
+        p.clear({(int)bx - 4, (int)by - 4, (int)bw + 8, (int)bh + 8});
+        p.fill_round(bx, by, bw, bh, 8 * u, 0xE0101418);
+        p.text(rewind_line, bx, by, bw, bh, 10, true, 0xFFE5ECF0, 1);
+        add({(int)bx - 4, (int)by - 4, (int)bw + 8, (int)bh + 8});
+    }
     if (d2::active()) d2::frame(race);
     static LiveMenuView menu;
     p.look = 0, p.game = false, p.opacity = -1, p.u = p.base_u;  // (the settings panel: always the modern look)

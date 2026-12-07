@@ -5,6 +5,18 @@
 namespace garage_page {
 
 #include "garage_cars.inc"
+#include "garage_balance.inc"  // garage4 fix-pics: each model's factory front weight share
+// "47 : 53" (front : rear), or "-" when the model isn't in the table
+wstring balance_text(unsigned code) {
+    for (const Balance& b : kBalance)
+        if (b.code == code) {
+            wchar_t t[32];
+            if (b.front % 10) swprintf(t, 32, L"%.1f : %.1f", b.front / 10.0, 100 - b.front / 10.0);
+            else swprintf(t, 32, L"%d : %d", b.front / 10, 100 - b.front / 10);
+            return t;
+        }
+    return L"-";
+}
 
 using garage::Car;
 using garage::Save;
@@ -39,7 +51,10 @@ wstring edit_text(int i) {
     GetWindowTextW(g_edit[i], &s[0], n + 1);
     return trim(s);
 }
+std::vector<wstring> g_car_dirs;  // garage4: <hdd0>\...\car\<user> folders with the game's car pictures, found again on reload
 void reload() {
+    g_car_dirs.clear();
+    g4::forget_pictures();
     g_loaded = true;
     g_ok = false;
     g_load_err.clear();
@@ -134,9 +149,21 @@ const CarSpec* car_spec(unsigned code) {
     auto it = specs.find(code);
     return it == specs.end() ? nullptr : it->second;
 }
+// garage4: a name with its runs of spaces made one ("Lancer    1600" in the game's database)
+wstring clean_name(const wchar_t* n) {
+    wstring o;
+    for (; *n; n++)
+        if (!(iswspace(*n) && (o.empty() || o.back() == L' '))) o += iswspace(*n) ? L' ' : *n;
+    while (!o.empty() && o.back() == L' ') o.pop_back();
+    return o;
+}
+// garage4: "-" in the list means unknown (electric cars and some race cars): no "cc" after it.
+wstring cc_text(const wchar_t* cc) {
+    return !cc || !*cc || !wcscmp(cc, L"-") ? wstring(L"-") : wstring(cc) + L" cc";
+}
 wstring car_title(const Car& c) {
     const CarSpec* s = car_spec(c.code);
-    return s ? s->name : L"Car no. " + std::to_wstring(c.code);
+    return s ? clean_name(s->name) : L"Car no. " + std::to_wstring(c.code);
 }
 wstring km_text(double metres) {
     wchar_t b[32];
@@ -173,6 +200,8 @@ struct Stat {
     const wchar_t* label;
     bool on_by_default;
     std::function<wstring(const Car&, const CarSpec&)> value;
+    bool added_later = false;  // garage4 fix-pics: on by default even in an ini that saved its list before it existed
+    const wchar_t* short_label = nullptr;  // garage4 fix-pics: the name in the Stats to show popover, when shorter
 };
 wstring num_text(long long v, const wchar_t* unit = L"") { return saves::with_commas(v) + unit; }
 const std::vector<Stat>& all_stats() {
@@ -184,10 +213,11 @@ const std::vector<Stat>& all_stats() {
         {L"torque", L"Torque, factory", true, [](const Car&, const CarSpec& s) { wchar_t b[32]; swprintf(b, 32, L"%.1f kgfm", s.torque / 100.0); return wstring(b); }},
         {L"weight", L"Weight now", true, [](const Car& c, const CarSpec& s) { return num_text(weight_now(c, &s), L" kg"); }},
         {L"weight0", L"Weight, factory", false, [](const Car&, const CarSpec& s) { return num_text(s.weight, L" kg"); }},
+        {L"balance", L"Weight balance (front : rear)", true, [](const Car&, const CarSpec& s) { return balance_text(s.code); }, true, L"Weight balance"},
         {L"drive", L"Drivetrain", true, [](const Car&, const CarSpec& s) { return wstring(s.drive); }},
         {L"aspiration", L"Aspiration", true, [](const Car&, const CarSpec& s) { return wstring(s.aspiration); }},
         {L"engine", L"Engine layout", true, [](const Car&, const CarSpec& s) { return wstring(s.layout); }},
-        {L"cc", L"Displacement", true, [](const Car&, const CarSpec& s) { return wstring(s.cc) + L" cc"; }},
+        {L"cc", L"Displacement", true, [](const Car&, const CarSpec& s) { return cc_text(s.cc); }},
         {L"redline", L"Red line", false, [](const Car&, const CarSpec& s) { return num_text(s.redline * 100, L" rpm"); }},
         {L"length", L"Length", false, [](const Car&, const CarSpec& s) { return num_text(s.length, L" mm"); }},
         {L"width", L"Width", false, [](const Car&, const CarSpec& s) { return num_text(s.width, L" mm"); }},
@@ -211,6 +241,8 @@ const std::vector<Stat>& all_stats() {
 bool stat_on(const Stat& s) {
     const wstring& saved = g_cfg[L"garage_compare_stats"];
     if (saved.empty()) return s.on_by_default;
+    if (s.added_later && (L"," + saved + L",").find(wstring(L",-") + s.key + L",") != wstring::npos) return false;  // ticked off
+    if (s.added_later && (L"," + saved + L",").find(wstring(L",") + s.key + L",") == wstring::npos) return s.on_by_default;
     return (L"," + saved + L",").find(wstring(L",") + s.key + L",") != wstring::npos;
 }
 void toggle_stat(const Stat& s) {
@@ -218,6 +250,7 @@ void toggle_stat(const Stat& s) {
     for (const Stat& e : all_stats()) {
         const bool on = &e == &s ? !stat_on(e) : stat_on(e);
         if (on) out += (out.empty() ? L"" : L",") + wstring(e.key);
+        else if (e.added_later) out += (out.empty() ? L"-" : L",-") + wstring(e.key);  // (remember it was ticked off)
     }
     g_cfg[L"garage_compare_stats"] = out.empty() ? L"none" : out;
     save_now();
@@ -250,8 +283,10 @@ std::vector<Car> shown_cars(const Save& s) {
         std::transform(name.begin(), name.end(), name.begin(), towlower);
         if (f.empty() || name.find(f) != wstring::npos) out.push_back(c);
     }
-    std::stable_sort(out.begin(), out.end(), [](const Car& a, const Car& b) {
-        return g_sort == 1 ? a.code < b.code : g_sort == 2 ? a.odometer > b.odometer : a.id > b.id;
+    // garage4: 0 newest, 1 name, 2 power, 3 distance
+    auto power = [](const Car& c) { const CarSpec* s = car_spec(c.code); return c.bhp_now ? c.bhp_now : s ? s->bhp : 0; };
+    std::stable_sort(out.begin(), out.end(), [&](const Car& a, const Car& b) {
+        return g_sort == 1 ? car_title(a) < car_title(b) : g_sort == 2 ? power(a) > power(b) : g_sort == 3 ? a.odometer > b.odometer : a.id > b.id;
     });
     return out;
 }
@@ -277,279 +312,5 @@ void pick_other_save() {
 
 }  // namespace garage_page
 
-void draw_garage_cars(float x, float top) {
-    using namespace garage_page;
-    Save& src = g_show_other ? g_other : g_save;
-    std::vector<Car> list = shown_cars(src);
-    float y = top - g_scroll[P_GARAGE];
-    if (list.empty()) {
-        rrect(x, y, kCW, 54, 10, C_CARD);
-        text(g_filter.empty() ? L"No cars here." : L"No cars match that search.", x + 16, y, kCW - 32, 54, F_BODY, C_MUTED);
-        y += 54;
-    }
-    for (const Car& c : list) {
-        if (y + kCarRowH > top && y < kH) {
-            rrect(x, y, kCW, kCarRowH - 6, 8, C_CARD);
-            const int slot = c.slot;
-            const bool clear = y >= top;  // no clicks on a row sliding under the fixed part
-            const float tx = g_show_other ? x + 14 : x + 42;
-            text(car_title(c), tx, y + 2, x + kCW - 262 - tx, 20, F_BODY_B, C_TEXT);
-            text(car_detail(c), tx, y + 20, x + kCW - 262 - tx, 18, F_SMALL, C_MUTED);
-            if (!g_show_other) {
-                const bool on = is_picked(slot);
-                rrect(x + 12, y + 10, 20, 20, 5, on ? C_ACCENT : C_CTRL);
-                if (on) text(L"\u2713", x + 12, y + 10, 20, 20, F_SMALL, C_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                if (clear) hit(x + 6, y, 32, kCarRowH - 6, [slot] { toggle_pick(slot); });
-            }
-            const float by = y + 5, bh = kCarRowH - 16;
-            if (g_show_other) {
-                if (clear) button(L"Add", x + kCW - 78, by, 66, bh, [slot] {
-                    change(L"add a car", [slot](Save& s, wstring* err) { return s.add_car_from(g_other, slot, err); }, L"Car added.");
-                }, true);
-            } else if (clear) {
-                const unsigned from = c.id;
-                button(L"Condition", x + kCW - 262, by, 86, bh, [slot] {
-                    g_car_slot = slot;
-                    set_view(2);
-                });
-                button(L"Copy", x + kCW - 170, by, 74, bh, [slot, from] {
-                    int made = -1;
-                    change(L"copy a car", [slot, &made](Save& s, wstring* err) { return s.duplicate_car(slot, err, &made); }, L"Car copied. It's the newest car in the game's Car List.");
-                    if (made >= 0) copy_pictures(from, (unsigned)made);
-                });
-                const wstring title = car_title(c);
-                button(L"Remove", x + kCW - 88, by, 76, bh, [slot, title] {
-                    if (saves::blocked_by_game()) return;
-                    ask(L"Remove this car?", title + L"\n\nIt leaves the garage, as if sold, but you get no credits for it. Undo last change brings it back.", L"Remove", L"Cancel", [slot] {
-                        change(L"remove a car", [slot](Save& s, wstring* err) { return s.remove_car(slot, err); }, L"Car removed.");
-                    });
-                });
-            }
-        }
-        y += kCarRowH;
-    }
-    g_page_h[P_GARAGE] = y + 24 + g_scroll[P_GARAGE];
-}
-
-void draw_garage_compare(float x) {
-    using namespace garage_page;
-    const float top = kPad + 96;
-    std::vector<const Car*> cars;
-    for (int slot : g_picked)
-        if (const Car* c = find_car(slot)) cars.push_back(c);
-    const float lw = 150, cw = cars.empty() ? 0 : (kCW - lw) / cars.size();
-    float y = top - g_scroll[P_GARAGE];
-    auto row = [&](const wstring& label, int i, const std::function<wstring(const Car&, const CarSpec&)>& fn) {
-        if (y + 30 > top && y < kH) {
-            if (i & 1) rrect(x, y, kCW, 30, 6, C_CARD);
-            text(label, x + 12, y, lw - 16, 30, F_SMALL, C_MUTED);
-            for (size_t k = 0; k < cars.size(); k++) {
-                const CarSpec* s = car_spec(cars[k]->code);
-                text(s ? fn(*cars[k], *s) : wstring(L"-"), x + lw + k * cw, y, cw - 8, 30, F_BODY, C_TEXT);
-            }
-        }
-        y += 30;
-    };
-    if (g_pick_stats) {
-        // three columns of tick boxes; what's chosen stays in the launcher's ini
-        const auto& stats = all_stats();
-        const float sw = kCW / 3;
-        const int rows = (int)(stats.size() + 2) / 3;
-        rrect(x, y, kCW, rows * 32.f + 16, 10, C_CARD);
-        for (size_t i = 0; i < stats.size(); i++) {
-            const float sx = x + 12 + (i % 3) * sw, sy = y + 8 + (i / 3) * 32.f;
-            const bool on = stat_on(stats[i]);
-            rrect(sx, sy + 5, 20, 20, 5, on ? C_ACCENT : C_CTRL);
-            if (on) text(L"\u2713", sx, sy + 5, 20, 20, F_SMALL, C_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            text(stats[i].label, sx + 28, sy, sw - 44, 30, F_BODY, C_TEXT);
-            if (sy >= top) {
-                const Stat* st = &stats[i];
-                hit(sx, sy, sw - 16, 30, [st] {
-                    toggle_stat(*st);
-                    InvalidateRect(g_main, nullptr, FALSE);
-                });
-            }
-        }
-        y += rows * 32.f + 28;
-    }
-    int i = 0;
-    for (const Stat& st : all_stats())
-        if (stat_on(st)) row(st.label, i++, st.value);
-    g_page_h[P_GARAGE] = y + 24 + g_scroll[P_GARAGE];
-    fill(kSide, 0, kW - kSide, top - 4, C_BG);
-    text(L"Compare cars", x, kPad, 300, 34, F_H1, C_TEXT);
-    button(L"Back", x + kCW - 76, kPad, 76, 32, [] { set_view(0); });
-    button(g_pick_stats ? L"Hide stats list" : L"Choose stats", x + kCW - 206, kPad, 122, 32, [] {
-        g_pick_stats = !g_pick_stats;
-        g_scroll[P_GARAGE] = 0;
-        InvalidateRect(g_main, nullptr, FALSE);
-    });
-    for (size_t k = 0; k < cars.size(); k++) text(car_title(*cars[k]), x + lw + k * cw, kPad + 42, cw - 8, 44, F_BODY_B, C_TEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
-}
-void draw_garage_condition(float x) {
-    using namespace garage_page;
-    const Car* c = find_car(g_car_slot);
-    if (!c) return set_view(0);
-    float y = kPad;
-    text(car_title(*c), x, y, kCW - 90, 34, F_H1, C_TEXT);
-    button(L"Back", x + kCW - 76, y, 76, 32, [] { set_view(0); });
-    y += 46;
-    const float gap = 10, tw = (kCW - gap * 4) / 5;
-    const std::pair<const wchar_t*, wstring> tiles[] = {{L"Distance driven", km_text((double)c->odometer)}, {L"Oil used for", km_text(std::max(0.f, c->oil_m))}, {L"Engine used for", km_text(c->engine_m)}, {L"Body used for", km_text(c->body_m)}, {L"Dirt", std::to_wstring(c->dirt * 100 / 255) + L"%"}};
-    int n = 0;
-    for (auto& t : tiles) saves::stat_tile(x + (n++) * (tw + gap), y, tw, t.first, t.second);
-    y += 62 + 18;
-    const wstring note = L"These are in distance because that's what the save holds. The game decides when to recommend a service from them, and the point it does that isn't known yet: its Pit Service page has the last word.";
-    const float nh = text_height(note, kCW, F_SMALL);
-    text(note, x, y, kCW, nh + 2, F_SMALL, C_MUTED, DT_LEFT | DT_WORDBREAK);
-    y += nh + 18;
-    draw_section(L"Service, free", x, y);
-    y += 28;
-    struct Job {
-        const wchar_t* label;
-        int what;
-        const wchar_t* done;
-    };
-    static const Job jobs[] = {{L"Wash", Save::SERVICE_WASH, L"Car washed."}, {L"Change oil", Save::SERVICE_OIL, L"Oil changed."}, {L"Overhaul engine", Save::SERVICE_ENGINE, L"Engine overhauled."},
-                               {L"Restore body", Save::SERVICE_BODY, L"Body restored."}, {L"All of it", Save::SERVICE_WASH | Save::SERVICE_OIL | Save::SERVICE_ENGINE | Save::SERVICE_BODY, L"Car serviced."}};
-    float bx = x;
-    const int slot = c->slot;
-    for (const Job& j : jobs) {
-        const float bw = 128;
-        const Job* jp = &j;
-        button(j.label, bx, y, bw, 34, [slot, jp] {
-            change(jp->label, [slot, jp](Save& s, wstring* err) { return s.service_car(slot, jp->what, err); }, jp->done);
-        }, j.what > 8);
-        bx += bw + 10;
-    }
-    y += 34 + 12;
-    const bool running = saves::game_is_running();
-    if (running || !g_msg.empty()) text(running ? L"Close the game before changing anything here." : g_msg, x, y, kCW, 22, F_SMALL, running || g_msg_bad ? C_AMBER : C_GREEN);
-    g_page_h[P_GARAGE] = 0;
-}
-void draw_garage(float x, float) {
-    using namespace garage_page;
-    if (!g_loaded) reload();
-    if (g_ok && g_screen == 1) return draw_garage_compare(x);
-    if (g_ok && g_screen == 2) return draw_garage_condition(x);
-    // the cars first, because they slide under the part that stays still
-    const float top = kPad + kHeaderH;
-    if (g_ok) draw_garage_cars(x, top);
-    fill(kSide, 0, kW - kSide, top - 8, C_BG);
-    float y = draw_page_title(P_GARAGE, x, kPad);
-    if (!g_ok) {
-        const float h = text_height(g_load_err, kCW - 32, F_BODY) + 28;
-        rrect(x, y, kCW, h, 10, C_CARD);
-        text(g_load_err, x + 16, y + 14, kCW - 32, h - 28, F_BODY, C_MUTED, DT_LEFT | DT_WORDBREAK);
-        g_page_h[P_GARAGE] = 0;
-        return;
-    }
-    // credits and name: the edit boxes are real windows placed over these
-    const float gap = 10, cw = 220, nw = kCW - cw - gap, h = 66;
-    rrect(x, y, cw, h, 10, C_CARD);
-    text(L"Credits", x + 14, y + 7, 100, 18, F_SMALL, C_MUTED);
-    rrect(x + 14, y + 28, 118, 28, 6, C_CTRL);
-    button(L"Set", x + cw - 76, y + 26, 62, 32, [] {
-        const wstring v = edit_text(E_CASH);
-        for (wchar_t c : v)
-            if (!iswdigit(c)) return say(L"Credits have to be a whole number.", true);
-        const long long n = _wtoi64(v.c_str());
-        change(L"credits", [n](Save& s, wstring* err) { return s.set_cash(n, err); }, L"Credits changed.");
-    });
-    const float nx = x + cw + gap;
-    rrect(nx, y, nw, h, 10, C_CARD);
-    text(L"First name", nx + 14, y + 7, 110, 18, F_SMALL, C_MUTED);
-    text(L"Last name", nx + 150, y + 7, 110, 18, F_SMALL, C_MUTED);
-    rrect(nx + 14, y + 28, 126, 28, 6, C_CTRL);
-    rrect(nx + 150, y + 28, 126, 28, 6, C_CTRL);
-    button(L"Set", nx + nw - 76, y + 26, 62, 32, [] {
-        const std::string a = to_ascii(edit_text(E_FIRST)), b = to_ascii(edit_text(E_LAST));
-        change(L"name", [a, b](Save& s, wstring* err) { return s.set_name(a, b, err); }, L"Name changed.");
-    });
-    y += h + 10;
-    // the rest of the page's actions
-    const bool running = saves::game_is_running();
-    button(L"Undo last change", x, y, 150, 32, [] { undo(); });
-    wstring info = running ? L"Close the game before changing anything here." : g_msg.empty() ? L"Each change backs up your save first. The backups are on the Game saves page." : g_msg;
-    text(info, x + 162, y, kCW - 162 - 136, 32, F_SMALL, running || (g_msg_bad && !g_msg.empty()) ? C_AMBER : g_msg.empty() ? C_MUTED : C_GREEN);
-    wstring cmp = L"Compare (" + std::to_wstring(g_picked.size()) + L")";
-    button(cmp, x + kCW - 126, y, 126, 32, [] {
-        if (g_picked.empty()) return say(L"Tick up to 4 cars below, then press Compare.", true);
-        set_view(1);
-    }, !g_picked.empty());
-    y += 32 + 12;
-    // the list's heading
-    if (g_show_other) {
-        text(L"Cars in that save", x, y, 150, 30, F_BODY_B, C_TEXT);
-        text(g_other_name, x + 150, y, kCW - 240, 30, F_SMALL, C_MUTED);
-        button(L"Back", x + kCW - 80, y, 80, 30, [] {
-            g_show_other = false;
-            g_scroll[P_GARAGE] = 0;
-            update_edits_visible();
-            InvalidateRect(g_main, nullptr, FALSE);
-        });
-    } else {
-        text(std::to_wstring(g_save.cars().size()) + L" cars", x, y, 70, 30, F_BODY_B, C_TEXT);
-        rrect(x + 72, y + 1, 150, 28, 6, C_CTRL);
-        static const wchar_t* const names[3] = {L"Newest", L"Number", L"Distance"};
-        const float sw = 76, sx = x + kCW - sw * 3 - 128;
-        rrect(sx, y, sw * 3, 30, 8, C_CTRL);
-        for (int i = 0; i < 3; i++) {
-            const float bx = sx + sw * i;
-            const bool cur = g_sort == i;
-            if (cur) rrect(bx + 2, y + 2, sw - 4, 26, 6, C_ACCENT);
-            else if (hot(bx, y, sw, 30)) rrect(bx + 2, y + 2, sw - 4, 26, 6, C_CTRL_HI);
-            text(names[i], bx, y, sw, 30, cur ? F_BTN : F_SMALL, C_TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            if (!cur)
-                hit(bx, y, sw, 30, [i] {
-                    g_sort = i;
-                    g_scroll[P_GARAGE] = 0;
-                    InvalidateRect(g_main, nullptr, FALSE);
-                });
-        }
-        button(L"Add from a save", x + kCW - 120, y, 120, 30, [] { pick_other_save(); });
-    }
-}
-void place_garage_edits() {
-    using namespace garage_page;
-    const float x = kX, y = kPad + 62;  // below the page title
-    const float nx = x + 220 + 10;
-    SetWindowPos(g_edit[E_CASH], nullptr, pxx(x + 20), pxy(y + 39), px(106), px(18), SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(g_edit[E_FIRST], nullptr, pxx(nx + 20), pxy(y + 39), px(114), px(18), SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(g_edit[E_LAST], nullptr, pxx(nx + 156), pxy(y + 39), px(114), px(18), SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(g_edit[E_SEARCH], nullptr, pxx(x + 80), pxy(y + 66 + 10 + 32 + 12 + 11), px(136), px(18), SWP_NOZORDER | SWP_NOACTIVATE);
-}
-void garage_edits_visible(bool page_shown) {
-    using namespace garage_page;
-    for (int i = 0; i < E_COUNT; i++)
-        if (g_edit[i]) {
-            bool show = page_shown && g_ok && g_screen == 0 && (i != E_SEARCH || !g_show_other);
-            ShowWindow(g_edit[i], show ? SW_SHOWNA : SW_HIDE);
-        }
-}
-void garage_edit_changed(HWND h) {
-    using namespace garage_page;
-    if (h != g_edit[E_SEARCH]) return;
-    g_filter = edit_text(E_SEARCH);
-    g_scroll[P_GARAGE] = 0;
-    InvalidateRect(g_main, nullptr, FALSE);
-}
-// A new font size after the window was resized (the launcher's WM_SIZE), and the edits put in their new places.
-void garage_refont(HFONT font) {
-    using namespace garage_page;
-    for (int i = 0; i < E_COUNT; i++)
-        if (g_edit[i]) SendMessageW(g_edit[i], WM_SETFONT, (WPARAM)font, TRUE);
-    if (g_edit[0]) place_garage_edits();
-}
-void create_garage_edits(HINSTANCE inst, HFONT font) {
-    using namespace garage_page;
-    for (int i = 0; i < E_COUNT; i++) {
-        g_edit[i] = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | (i == E_CASH ? ES_NUMBER : 0), 0, 0, 10, 10, g_main, nullptr, inst, nullptr);
-        SendMessageW(g_edit[i], WM_SETFONT, (WPARAM)font, TRUE);
-    }
-    SendMessageW(g_edit[E_CASH], EM_SETLIMITTEXT, 9, 0);
-    SendMessageW(g_edit[E_FIRST], EM_SETLIMITTEXT, 16, 0);
-    SendMessageW(g_edit[E_LAST], EM_SETLIMITTEXT, 16, 0);
-    SendMessageW(g_edit[E_SEARCH], EM_SETCUEBANNER, TRUE, (LPARAM)L"Search");
-    place_garage_edits();
-}
+// garage4: the page itself (tabs My garage, Compare cars, Car Dealers, GT Mode prizes) and its edit boxes.
+#include "garage4_pages.inc"

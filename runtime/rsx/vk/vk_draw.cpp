@@ -1614,12 +1614,20 @@ static void flush() {
             vkCmdBindIndexBuffer(c, ib, ib_off, VK_INDEX_TYPE_UINT32);
             count_draw();  // (after the pass started: a query that starts with it has this draw in it)
             if (g_triple_n == 3) {  // true triple screens: each screen's view (rsx/gl/gl_vp.cpp)
-                static float tp[8];
-                static bool tp_ready;
-                if (!tp_ready) {
-                    triple_view_consts(camera_view_triple_game_fov(), tp);
-                    tp_ready = true;
-                    LOGI("triple: view numbers %.4f %.4f %.4f %.4f / %.4f %.4f %.4f %.4f", tp[0], tp[1], tp[2], tp[3], tp[4], tp[5], tp[6], tp[7]);
+                // the car's view: the rig's numbers; a race TV camera: its own zoom's, again whenever it changes
+                static float tp[8], tp_tv = -1.0f;
+                static u64 tp_log;
+                const float tv = camera_view_triple_tv_fov();
+                if (tv != tp_tv) {
+                    tp_tv = tv;
+                    if (tv > 0.0f) triple_tv_view_consts(tv, tp);
+                    else triple_view_consts(camera_view_triple_game_fov(), tp);
+                    const u64 now = host_time_us();
+                    if (now >= tp_log) {
+                        tp_log = now + 10000000;
+                        LOGI("triple: view numbers (%s %.1f deg) %.4f %.4f %.4f %.4f / %.4f %.4f %.4f %.4f", tv > 0.0f ? "TV camera" : "car", tv * 57.29578f, tp[0], tp[1],
+                             tp[2], tp[3], tp[4], tp[5], tp[6], tp[7]);
+                    }
                 }
                 vkCmdPushConstants(c, g_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(tp), tp);
             }

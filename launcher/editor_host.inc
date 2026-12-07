@@ -12,6 +12,12 @@
 #include <string>
 #include <thread>
 
+// the phone dashboard's page (kPage), served at /phone/
+namespace phonepage {
+#include "../runtime/core/phone_page.inc"
+}
+#include "phone_studio.inc"  // the launcher's phone screen layout editor, served at /phone/studio
+
 namespace edhost {
 
 std::atomic<bool> g_run{false};
@@ -24,6 +30,7 @@ std::atomic<SOCKET> g_lan{INVALID_SOCKET};  // opened only when the page asks fo
 std::mutex g_lan_mtx;
 std::function<bool()> g_after_save;  // true when the course is ready for the game
 std::function<bool()> g_long_courses;  // the launcher's Long courses setting
+std::function<std::wstring()> g_phone_layout;  // phone-layout.json next to GT6.exe, for the HUD page's Phone tab
 
 bool private_addr(const in_addr& a) {
     const unsigned long h = ntohl(a.s_addr);
@@ -374,6 +381,22 @@ void handle(SOCKET c, const sockaddr_in& peer) {
             reply(c, "200 OK", "application/json", j);
             return;
         }
+        // The phone dashboard's page with sample data (?preview=1), for the launcher's HUD > Phone tab, and its layout
+        // file: the same phone-layout.json the game's phone server reads and writes (runtime/core/phone.cpp).
+        if (url == "/phone/studio") {
+            reply(c, "200 OK", "text/html; charset=utf-8", std::string(phonestudio::kStudio));
+            return;
+        }
+        if (url == "/phone/") {
+            reply(c, "200 OK", "text/html; charset=utf-8", std::string(phonepage::kPage));
+            return;
+        }
+        if (url == "/phone/layout.json") {
+            std::string j;
+            if (!g_phone_layout || !read_file(g_phone_layout(), &j) || j.empty()) j = "{}";
+            reply(c, "200 OK", "application/json", j);
+            return;
+        }
         // The server's courses, for opening one back up in the editor: only its list and its numbered .ted files.
         if (url == "/courses") {
             std::string j;
@@ -428,6 +451,30 @@ void handle(SOCKET c, const sockaddr_in& peer) {
             return;
         }
         reply(c, "404 Not Found", "text/plain", "Not found.");
+        return;
+    }
+    if (method == "POST" && url == "/phone/layout.json") {
+        size_t cl = 0;
+        for (const char* key : {"Content-Length:", "content-length:"}) {
+            size_t p = req.find(key);
+            if (p != std::string::npos && p < head) cl = (size_t)atoll(req.c_str() + p + 15);
+        }
+        if (cl == 0 || cl > 256 * 1024 || !g_phone_layout) { reply(c, "400 Bad Request", "text/plain", "Bad size."); return; }
+        std::string body = req.substr(head + 4);
+        while (body.size() < cl) {
+            int n = recv(c, buf, sizeof(buf), 0);
+            if (n <= 0) return;
+            body.append(buf, n);
+        }
+        body.resize(cl);
+        if (body[0] != '{' || body.find("\"portrait\"") == std::string::npos) { reply(c, "400 Bad Request", "text/plain", "Not a layout."); return; }
+        const std::wstring file = g_phone_layout(), tmp = file + L".tmp";
+        HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD put = 0;
+        bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, body.data(), (DWORD)body.size(), &put, nullptr) && put == body.size();
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        ok = ok && MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+        reply(c, ok ? "204 No Content" : "500 Error", "text/plain", "");
         return;
     }
     if (method == "POST" && url == "/maker") {  // Describe it, through the offline model if it's here

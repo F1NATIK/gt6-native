@@ -548,6 +548,11 @@ const u8 kListInGarage = 0x40;
 const int kDrivenCopy = 0x1e0;  // the profile keeps the first 480 bytes of the driven car's record
 const int kRecOdometer = 0x08, kRecEngine = 0x0c, kRecOil = 0x10, kRecBody = 0x14, kRecDirt = 0x18;
 const int kRecChassisPart = 0x80, kRecEnginePart = 0x84, kRecDrivePart = 0x88, kRecNaTunePart = 0xac, kRecTurboPart = 0xb0;
+// garage4: the record's part words (tyre grades and ids, brake, brake controller, chassis, engine, drivetrain, gearbox,
+// suspension, LSD, racing modify, NA tune, turbo, clutch, muffler, ASCC, TCSC). Matched against game-bought cars'
+// records and the DEFAULT_PARTS table; garage_parts.inc lists each model's stock ids in this order.
+const int kStockPartOffsets[] = {0x68, 0x6c, 0x70, 0x74, 0x78, 0x7c, 0x80, 0x84, 0x88, 0x8c, 0x90, 0x94, 0xa0, 0xac, 0xb0, 0xb8, 0xc0, 0xc8, 0xcc};
+const int kStockPartCount = sizeof(kStockPartOffsets) / sizeof(kStockPartOffsets[0]);
 const int kNewEngine = -300000;  // engine_life on a new car; a new car's oil and body values are 0
 const unsigned kListFree = 0xffff8000;
 
@@ -625,6 +630,23 @@ public:
     std::string last_name() const { return text({"user_profile", "residence", "player_lastname"}); }
     const std::vector<Car>& cars() const { return cars_; }
     int capacity() const { return capacity_; }
+    // How far you've driven yourself (A-spec), in km: the lifetime total the game's Status page shows. -1 if not there.
+    double driven_km() const {
+        const int n = tree_.find({"user_profile", "total_aspec_running_km"});
+        return n >= 0 && tree_.at(n).tag == 5 ? tree_.at(n).real : -1;
+    }
+    // (tests only: the Daily Spin's km checks use a copy of a save with this changed)
+    bool set_driven_km(double km, std::wstring* err) {
+        const int n = tree_.find({"user_profile", "total_aspec_running_km"});
+        if (n < 0 || tree_.at(n).tag != 5 || tree_.at(n).size != 4) return fail(err, L"The distance isn't laid out as expected.");
+        const float f = (float)km;
+        unsigned u;
+        memcpy(&u, &f, 4);
+        u8* p = &profile_[tree_.at(n).data];
+        p[0] = (u8)(u >> 24), p[1] = (u8)(u >> 16), p[2] = (u8)(u >> 8), p[3] = (u8)u;
+        if (!reparse()) return fail(err, L"The distance isn't laid out as expected.");
+        return touch_profile(err);
+    }
 
     bool set_cash(long long v, std::wstring* err) {
         if (v < 0 || v > kMaxCredits) return fail(err, L"Credits have to be between 0 and 999,999,999.");
@@ -674,6 +696,86 @@ public:
     bool add_car_from(Save& other, int slot, std::wstring* err, int* made = nullptr) {
         if (!other.car_at(slot) || !other.list_ok()) return fail(err, L"That car couldn't be read from the other save.");
         return place_copy(other.rec(slot, 0), other.list_entry(slot), err, made);
+    }
+    // A new car of any model, for the launcher's Daily Spin. If the garage already has one of that model, it's a copy of
+    // that with new-car wear (exact). Otherwise another car's records are the template, with the model's code and its
+    // chassis, engine and drivetrain rows from the game's database, tuning parts taken off and new-car wear. The list
+    // entry's stats are the template's until the game fills them in. *made is the new car's slot.
+    // garage4: `stock` (kStockPartCount words, in kStockPartOffsets order) puts the model's own stock parts in every
+    // part word, so tyres, brakes, gearbox, suspension, LSD and the rest aren't the template car's. Chassis, engine
+    // and drivetrain still come from the arguments.
+    bool add_model(unsigned code, unsigned chassis, unsigned engine, unsigned drive, std::wstring* err, int* made = nullptr, const unsigned* stock = nullptr) {
+        if (cars_.empty()) return fail(err, L"The garage has no car to start from.");
+        const Car* from = nullptr;
+        for (auto& c : cars_)
+            if (c.code == code && !from) from = &c;
+        const bool same = from != nullptr;
+        if (!from) from = &cars_.front();
+        if (!list_ok()) return fail(err, L"The car list isn't laid out as expected, so nothing was changed.");
+        const int src = from->slot;
+        Bytes recs(rec(src, 0), rec(src, 0) + (size_t)sheets_ * rec_size_);
+        Bytes entry(list_entry(src), list_entry(src) + kListEntry);
+        for (int i = 0; i < sheets_; i++) {
+            u8* r = &recs[(size_t)i * rec_size_];
+            put_be32(r + kRecOdometer, 0);
+            put_be32(r + kRecEngine, (unsigned)kNewEngine);
+            put_be32(r + kRecOil, 0);
+            put_be32(r + kRecBody, 0);
+            r[kRecDirt] = 0;
+            r[kRecDirt + 1] = 10;
+            if (!same) {
+                put_be32(r + 0x60, code);
+                put_be32(r + kRecChassisPart, chassis);
+                put_be32(r + kRecEnginePart, engine);
+                put_be32(r + kRecDrivePart, drive);
+                put_be32(r + kRecNaTunePart, 0xffffffff);
+                put_be32(r + kRecTurboPart, 0xffffffff);
+                put_be32(r + 0x1c4, 0);  // owned-parts bits
+            }
+            if (stock) {  // garage4
+                for (int k = 0; k < kStockPartCount; k++) {
+                    const int off = kStockPartOffsets[k];
+                    if (off != kRecChassisPart && off != kRecEnginePart && off != kRecDrivePart) put_be32(r + off, stock[k]);
+                }
+                put_be32(r + 0x1c4, 0);  // a new car owns no extra parts, also when it's a second one of a model
+            }
+        }
+        if (!same) put_be32(&entry[kListCode], code << 15 | (be32(&entry[kListCode]) & 0x7fff));
+        return place_copy(recs.data(), entry.data(), err, made);
+    }
+    // garage4: the Car List's packed PP, power (PS) and weight for a car, other bits kept (see read_garage).
+    bool set_list_stats(int slot, int pp, int ps, int kg, std::wstring* err) {
+        u8* e = list_entry(slot);
+        if (!e || !car_at(slot)) return fail(err, L"That car wasn't found.");
+        auto put15 = [](u8* p, unsigned v, unsigned mask) {
+            const unsigned w = ((unsigned)(p[0] << 8 | p[1]) & ~mask) | (v & mask);
+            p[0] = (u8)(w >> 8);
+            p[1] = (u8)w;
+        };
+        put15(e + 20, (unsigned)pp * 2, 0x7fff);
+        put15(e + 22, (unsigned)ps * 2, 0x7fff);
+        put15(e + 16, (unsigned)kg / 2, 0x3ff);
+        return read_garage_or(err);
+    }
+    // spin: the rest of the Car List's columns for a car: maker (the TUNER id), country, drivetrain, year, aspiration,
+    // racing-car and no-dirt flags, and length. Worked out from 29 cars the game wrote itself, all matching the car
+    // database (GENERIC_CAR); other bits kept. Big-endian fields in the 40-byte entry:
+    //   +6 word: country << 23 | drive << 20 (0 FR, 1 FF, 2 4WD, 3 MR, 4 RR) | (year - 1800, 0 for none) << 12
+    //            | aspiration << 8 (0 NA, 1 turbo, 2 supercharger, 4 electric) | 0x10 racing car | 0x02 no dirt
+    //   +12 word: tuner << 7 (9 bits)     +15 half: length in cm << 5 (10 bits)
+    bool set_list_model(int slot, int tuner, int country, int drive, int year, int asp, bool racing, bool dirt, int length_mm, std::wstring* err) {
+        u8* e = list_entry(slot);
+        if (!e || !car_at(slot)) return fail(err, L"That car wasn't found.");
+        const unsigned yr = year > 1800 && year < 1800 + 256 ? (unsigned)(year - 1800) : 0;
+        const unsigned w = (unsigned)(country & 0x7f) << 23 | (unsigned)(drive & 7) << 20 | yr << 12 | (unsigned)(asp & 0xf) << 8 |
+                           (racing ? 0x10u : 0u) | (dirt ? 0u : 0x02u);
+        put_be32(e + 6, (be32(e + 6) & ~0x3fffff12u) | w);
+        put_be32(e + 12, (be32(e + 12) & ~0xff80u) | ((unsigned)tuner & 0x1ff) << 7);
+        const unsigned cm = (unsigned)std::clamp(length_mm / 10, 0, 0x3ff);
+        const unsigned h = ((unsigned)(e[15] << 8 | e[16]) & ~0x7fe0u) | cm << 5;
+        e[15] = (u8)(h >> 8);
+        e[16] = (u8)h;
+        return read_garage_or(err);
     }
     // A word in all of a car's records, and in the profile's copy if it's the car being driven.
     bool set_record_word(int slot, int off, unsigned v, std::wstring* err) {
